@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from cupella import _cupella_ext as ext
-from cupella import twin
+from cupella import evidence, twin
 from cupella.evidence import Judge
 
 
@@ -183,3 +183,40 @@ def test_fit_evidence_rejects_nan_labels_and_judge_rejects_empty_class() -> None
     with pytest.raises(ValueError):
         from cupella.evidence import Judge
         Judge(x, empty, np.arange(5, dtype=np.int32), np.empty(0, dtype=np.int32), np.arange(2, dtype=np.int32), None, 0, 1)
+
+
+def test_far_chance_rows_keep_their_weight(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Trees that never see the chance rows far from the right ones judge them at random. A part of them stands for all, whatever the order."""
+    x, right = _rows(12, n1=3000, n0=120_000)
+    x[np.ix_(right, [0, 1, 2, 7])] += 0.5
+    teach = np.arange(len(x)) % 2 == 0
+    fit, taught = ext.fit_hgb_indexed_cpp, []
+
+    class Kernel:
+        def __getattr__(self, name: str):
+            return getattr(ext, name)
+
+        def fit_hgb_indexed_cpp(self, base, more, rows, label, *rest):
+            taught.append((np.sort(np.nansum(np.asarray(base)[rows], axis=1)), np.asarray(label), np.asarray(rest[-1])))
+            return fit(base, more, rows, label, *rest)
+
+    monkeypatch.setattr(evidence, "ext", Kernel())
+
+    def judge(m: np.ndarray, r: np.ndarray, t: np.ndarray) -> Judge:
+        none, columns = np.empty((len(m), 0), np.float32), np.arange(m.shape[1], dtype=np.int32)
+        return Judge(m, none, np.flatnonzero(r & t).astype(np.int32), np.flatnonzero(~r & t).astype(np.int32), columns, None, 1, 2)
+
+    first = judge(x, right, teach)
+    other = np.random.default_rng(3).permutation(len(x))
+    judge(x[other], right[other], teach[other])
+    (rows, label, weight), (rows2, _, weight2) = taught
+    chance = weight[label == 0]
+    assert label.sum() == 1500 and np.all(weight[label > 0] == 1.0)
+    far_w = [w for w in set(chance.tolist()) if w != 1.0]
+    assert len(far_w) == 1 and 6.0 < far_w[0] < 10.0 and chance.size < 0.8 * 60_000
+    assert abs(float(chance.sum()) - 60_000.0) < 1e-1
+    assert abs(chance.sum() - 60_000) < 4.0 * np.sqrt(evidence._ONE_IN * 60_000)
+    assert np.array_equal(rows, rows2) and abs(float(weight.astype(np.float64).sum() - weight2.astype(np.float64).sum())) < 1e-6
+    # On rows that it never saw the odds add up to the number of right ones.
+    odds = first(np.flatnonzero(~teach)) + np.log(1500 / 60_000)
+    assert abs((1.0 / (1.0 + np.exp(-odds))).sum() - 1500) < 150

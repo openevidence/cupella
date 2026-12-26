@@ -45,7 +45,7 @@ from .fdr import (
     sequence_cv_group_ids,
     spectrum_level_mk_qvalues as _spectrum_level_mk_qvalues,
 )
-from .evidence import Judge
+from .evidence import Judge, learn_promise, least_worth, look_of
 from .prior import MatchOdds, SearchSpace
 from .mixture import (
     AGREEMENT_COLUMNS,
@@ -451,8 +451,11 @@ def _tail_align_multirun_scores(
     pair_id: np.ndarray,
     run_idx: np.ndarray,
     n_runs: int,
+    n_decoys: list[int] | None = None,
 ) -> np.ndarray:
     """Align per-run decoy right tails via 3-fold pair_id-cross-fit empirical decoy survival.
+
+    `n_decoys`: decoys that were searched in every run, if some of them left no row.
 
     When n_runs <= 1, returns scores unchanged. Across multiple runs, per-run nonlinear scores
     can exhibit different right-tail decoy scales (e.g. a sparser run having heavier extreme
@@ -473,40 +476,68 @@ def _tail_align_multirun_scores(
         dec_r = ~is_target[idx_r]
         f_r = folds[idx_r]
         n_dec_r = int(dec_r.sum())
+        searched = n_dec_r if n_decoys is None else max(int(n_decoys[ri]), n_dec_r)
+        # All three regimes share the exact same (2/3)*searched out-of-fold survival denominator with pruned decoys folded
+        # INSIDE -log((1 + ge) / (1 + searched_oof)), and a bounded MAD-normalized tie-breaker in [0, 1e-4) so sparser or
+        # uncalibrated runs can never outrank fuller runs or collapse target ordering.
         if n_dec_r == 0:
-            out[idx_r] = 0.0
+            med_r = float(np.median(sc_r))
+            scale_r = robust_mad(sc_r, floor=1.0)
+            base_v = math.log(1.0 + (2.0 / 3.0) * float(searched)) if searched > 0 else 0.0
+            out[idx_r] = base_v + 1e-4 * np.tanh((sc_r - med_r) / scale_r)
             continue
         if n_dec_r < 30:
             pid_r = pair_id[idx_r]
-            ds_s = np.sort(sc_r[dec_r])
+            d_pids = pid_r[dec_r]
+            d_vals = sc_r[dec_r]
+            ds_s = np.sort(d_vals)
             n_ge_all = ds_s.size - np.searchsorted(ds_s, sc_r, side="left")
             n_dec_own = np.zeros(idx_r.size, dtype=np.int64)
             n_ge_own = np.zeros(idx_r.size, dtype=np.int64)
-            for _dp, _dv in zip(pid_r[dec_r], sc_r[dec_r]):
+            s_max_oth = np.full(idx_r.size, -np.inf, dtype=np.float64)
+            for _dp, _dv in zip(d_pids, d_vals):
                 _sp = pid_r == _dp
                 n_dec_own += _sp
                 n_ge_own += _sp & (_dv >= sc_r)
+                np.maximum(s_max_oth, np.where(~_sp, _dv, -np.inf), out=s_max_oth)
             n_dec_oth = ds_s.size - n_dec_own
             n_ge_oth = n_ge_all - n_ge_own
-            out[idx_r] = np.where(
+            pruned_r = float(searched - n_dec_r)
+            denom_oof = (2.0 / 3.0) * np.where(
                 n_dec_oth > 0,
-                -np.log((n_ge_oth.astype(np.float64) + 1.0) / (n_dec_oth.astype(np.float64) + 1.0)),
-                0.0,
+                float(searched) * (n_dec_oth.astype(np.float64) / float(n_dec_r)),
+                pruned_r,
             )
+            num_oof = np.where(n_dec_oth > 0, (2.0 / 3.0) * n_ge_oth.astype(np.float64), 0.0)
+            base = -np.log((1.0 + num_oof) / (1.0 + denom_oof))
+            # Strictly label-free scale + leave-one-pair-out reference max preserve exact null exchangeability!
+            scale_d = robust_mad(sc_r, floor=1.0)
+            med_all = float(np.median(sc_r))
+            tb = np.where(
+                n_dec_oth > 0,
+                1e-4 * np.tanh(np.maximum(0.0, (sc_r - s_max_oth) / scale_d)),
+                1e-4 * np.tanh((sc_r - med_all) / scale_d),
+            )
+            out[idx_r] = base + tb
             continue
         mapped = np.empty(idx_r.size, dtype=np.float64)
+        pruned_r = float(searched - n_dec_r)
         for fld in range(3):
             vm = f_r == fld
             if not vm.any():
                 continue
             ds = np.sort(sc_r[(~vm) & dec_r])
             if ds.size == 0:
-                mapped[vm] = sc_r[vm]
+                med_v = float(np.median(sc_r[vm]))
+                scale_v = robust_mad(sc_r[vm], floor=1.0)
+                mapped[vm] = math.log(1.0 + (2.0 / 3.0) * pruned_r) + 1e-4 * np.tanh((sc_r[vm] - med_v) / scale_v)
                 continue
             ge = ds.size - np.searchsorted(ds, sc_r[vm], side="left")
-            nl = -np.log((1.0 + ge.astype(np.float64)) / float(1 + ds.size))
+            searched_f = float(searched) * (float(ds.size) / float(n_dec_r))
+            nl = -np.log((1.0 + ge.astype(np.float64)) / (1.0 + searched_f))
             s_max_d = float(ds[-1])
-            mapped[vm] = nl + 1e-4 * np.maximum(0.0, sc_r[vm] - s_max_d)
+            scale_f = robust_mad(ds, floor=1.0)
+            mapped[vm] = nl + 1e-4 * np.tanh(np.maximum(0.0, (sc_r[vm] - s_max_d) / scale_f))
         out[idx_r] = mapped
     return out
 
@@ -2363,6 +2394,17 @@ def _fast_pass1_oof_anchors(
 
 
 _MOST_TURNS = 10            # rounds in which the right peaks are learned; they settle in three to six
+_PILOT_PAIRS = 60_000       # of a library, whose candidates teach which ones of all the others are worth keeping
+_PILOT_PEAKS = 10           # candidates of each of them
+_BEYOND = 0.005             # share of its right peaks that may lie beyond the candidates that are then looked at
+_GIVEN_UP = 1e-6, 1e-5      # share of the right peaks that may go as hopeless, while a run is searched and when it is done
+_OUTDONE = 1000             # so many decoys score higher than what is not carried on from a run that has too little to learn from
+
+
+def _family_folds(family: np.ndarray, n_folds: int) -> np.ndarray:
+    """Fold of every peptide family."""
+    with np.errstate(over="ignore"):
+        return (((family.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(32)) % np.uint64(n_folds)).astype(np.int32)
 
 
 def _dia_group_cv_rescore_and_pick(
@@ -2391,6 +2433,7 @@ def _dia_group_cv_rescore_and_pick(
     alt_base_score: np.ndarray | None = None,
     alt_delta_rank_peak: np.ndarray | None = None,
     more: np.ndarray | None = None,
+    fold_train_out: list[tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
     """The best peak of every precursor of a run by a judge that never saw its peptide family, with its score and its time error.
 
@@ -2440,8 +2483,7 @@ def _dia_group_cv_rescore_and_pick(
         ns_rows_all = np.empty(0, dtype=np.int32)
 
     gid_src = (pair_id if cv_group_id is None else cv_group_id).astype(np.uint64)
-    with np.errstate(over="ignore"):
-        folds = (((gid_src * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(32)) % np.uint64(n_folds)).astype(np.int32)
+    folds = _family_folds(gid_src, n_folds)
     n_pairs_dense = int(pair_id.max()) + 1
     # Pre-list unique active RT keys via dense boolean mask (avoids O(N log N) np.unique on 10M+ peaks)
     rt_idx_i64 = np.ascontiguousarray(rt_idx_src, dtype=np.int64)
@@ -2578,7 +2620,10 @@ def _dia_group_cv_rescore_and_pick(
             if settled:
                 break
         learn_times(pos_idx)
-        judge = Judge(X_f32, X_dyn, pos_idx, tr_best[~is_target[tr_best]], columns, judges[0], 42 + f, n_threads)
+        fold_chance = tr_best[~is_target[tr_best]]
+        if fold_train_out is not None:
+            fold_train_out.append((pos_idx.copy(), fold_chance.copy()))
+        judge = Judge(X_f32, X_dyn, pos_idx, fold_chance, columns, judges[0], 42 + f, n_threads)
         compare_times(val_idx, rt_z)
         score[val_idx] = judge(val_idx)
         parts.append(_best_peak_indices(val_idx, score, peak_rank, entity_key, contiguous=contiguous_entities))
@@ -3557,17 +3602,19 @@ def _search_dia_pipeline(
         lib_fint_c = np.ascontiguousarray(library.frag_int, dtype=np.float32)
         lib_pid_c = np.ascontiguousarray(library.pair_id, dtype=np.int32)
 
+        _last_assigned_decoys = [0]
         def _run_pass(
             ms2_tol_p: float, ms2_shift_p: float, ms1_tol_p: float, ms1_shift_p: float,
             sigma_sc_p: float, rt_lo_all: np.ndarray, rt_hi_all: np.ndarray, top_p: int,
             raw_pick_mix: float = 0.25, do_xby: bool = True, run_nnls: bool = False,
             pred_rt_all: np.ndarray | None = None, rt_sigma_p: float = 0.0,
-            min_frag_hits: int = 3, ms1_sig_p: float = 5.0, ms2_sig_p: float = 2.0,
+            min_frag_hits: int = 3, ms1_sig_p: float = 5.0, ms2_sig_p: float = 2.0, promise: ext.Promise | None = None,
         ) -> dict[str, np.ndarray]:
             off_use, ids_use, window = strip_prec_off, strip_prec_ids, None
             if cells is not None and mob is not None:
                 window = mob.window()
                 off_use, ids_use = whole_pairs(*cells.assign(own_mz_all, window), library.pair_id, n_pairs_u)
+            _last_assigned_decoys[0] = int((library.decoy_rank[ids_use] > 0).sum()) if ids_use.size > 0 else 0
             if ids_use.size == 0 or not strips:
                 return {}
             sb_use = seq_buf_all if do_xby else empty_bytes
@@ -3585,7 +3632,7 @@ def _search_dia_pipeline(
                 sigma_sc_p, top_p, n_threads, raw_pick_mix,
                 lib_pid_c, sb_use, so_use, ux_use, run_nnls,
                 prt_use, rt_sigma_p, min_frag_hits, ms1_sig_p, ms2_sig_p,
-                *(_mobility_arguments(mob, window, library.n_prec)),
+                *(_mobility_arguments(mob, window, library.n_prec)), promise=promise,
             )
             if cells is not None and window is None and h["prec_idx"].size > 0:
                 h = one_list_per_entry(h, top_p)
@@ -3742,64 +3789,97 @@ def _search_dia_pipeline(
             pred_rt_2 = None
             rt_sig_2 = 0.0
 
+        def extract(lo: np.ndarray, hi: np.ndarray, top_p: int, run_nnls: bool, promise: ext.Promise | None) -> dict[str, np.ndarray]:
+            """Candidate peaks of all precursors between their minutes `lo` and `hi`, with everything that the calibration has taught."""
+            return _run_pass(ms2_tol, ms2_shift, ms1_tol, ms1_shift, sigma_sc, lo, hi, top_p, raw_pick_mix=0.25, do_xby=True, run_nnls=run_nnls,
+                             pred_rt_all=pred_rt_2, rt_sigma_p=rt_sig_2, ms1_sig_p=ms1_sig, ms2_sig_p=ms2_sig, promise=promise)
+
+        def judge_peaks(h: dict[str, np.ndarray], fold_train_out: list[tuple[np.ndarray, np.ndarray]] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any], np.ndarray, np.ndarray]:
+            """The best candidate of every precursor in `h` (see `_dia_group_cv_rescore_and_pick`), the first score of all candidates and their gaps."""
+            at, x = h["prec_idx"], h["X_base"]
+            pair, entity = library.pair_id[at].astype(np.int64), at.astype(np.int64)
+            minute, width = h["rt_apex"].astype(np.float64), h["fwhm_scans"].astype(np.float64)
+            first = h["rank_score"].astype(np.float64, copy=False)
+            together = x[:, feat_names.index("lib_cos_coel")].astype(np.float64) * x[:, feat_names.index("coel_p_wmean")].astype(np.float64)
+            if pred_rt_2 is not None:
+                late = 1.027660372822083 * np.abs(minute - pred_rt_2[at].astype(np.float64)) / rt_sig_2
+                together -= (robust_mad(together, floor=1e-4) / robust_mad(first, floor=0.1)) * late
+                first = first - late
+            gap = _delta_rank_peak_contiguous(first, entity)
+            return (*_dia_group_cv_rescore_and_pick(
+                x, gap, feat_names, h["is_staggered"].astype(bool), first, library.decoy_rank[at] == 0, pair, entity, h["peak_rank"], minute, width,
+                library.irt if has_distinct_decoy_irt else pair_irt,
+                prec_rt_feats if has_distinct_decoy_irt and prec_rt_feats is not None else pair_rt_feats,
+                (rt_min_v, rt_max_v, cycle), rt_mod, float(sigma_sc * 1.4142135623730951 * 2.35482), m, n_threads,
+                cv_group_id=pair_cv_gid[pair], rt_key=entity if has_distinct_decoy_irt else None, contiguous_entities=True,
+                alt_base_score=together, alt_delta_rank_peak=_delta_rank_peak_contiguous(together, entity),
+                more=_side_by_side(None if _direct_r is None else _direct_r.columns(at, minute, width * cycle), None if mob is None else mob.evidence(at, h["mobility"])),
+                fold_train_out=fold_train_out,
+            ), first, gap)
+
+        def pilot() -> tuple[ext.Promise | None, int, float]:
+            """Which candidates are worth keeping, how many of a precursor are worth a look, and the pre-gate decoy extraction rate,
+            learned strictly fold-isolated from a part of the peptide families."""
+            with np.errstate(over="ignore"):
+                lot = (pair_cv_gid * np.uint64(0xBF58476D1CE4E5B9)) >> np.uint64(44)
+            mine = (lot < np.uint64(math.ceil(2.0 ** 20 * min(1.0, _PILOT_PAIRS / n_pairs_u))))[library.pair_id]
+            h = extract(np.where(mine, rt_lo_2, np.float32(rt_max_v + 1.0)), np.where(mine, rt_hi_2, np.float32(rt_min_v - 1.0)), _PILOT_PEAKS, False, None)
+            if not h:
+                return None, 3, 0.0
+            if cells is None:
+                assigned_mask = np.zeros(library.n_prec, dtype=bool)
+                assigned_mask[strip_prec_ids] = True
+                pilot_dec_searched = int((mine & assigned_mask & (library.decoy_rank > 0)).sum())
+            else:
+                pilot_dec_searched = int((mine & (library.decoy_rank > 0)).sum())
+            fold_train: list[tuple[np.ndarray, np.ndarray]] = []
+            best, score, _, told, *_ = judge_peaks(h, fold_train_out=fold_train)
+            if not told["used_rescoring"] or len(fold_train) != 3:
+                return None, 3, 0.0
+            pair = library.pair_id[h["prec_idx"]]
+            is_t = library.decoy_rank[h["prec_idx"][best]] == 0
+            pilot_dec_rate = float((~is_t).sum()) / float(max(1, pilot_dec_searched))
+            q, won = _fast_mk_qvalues(score, is_t, pair[best].astype(np.int64), m, n_pairs_u)
+            fold = _family_folds(pair_cv_gid, 3)
+            right = best[won & is_t & (q <= 0.01)]
+            if right.size == 0:
+                return None, 3, pilot_dec_rate
+            odds = 1.0 / (1.0 + np.exp(-np.clip(score + math.log(right.size / best.size), -700.0, 700.0)))
+            within = np.cumsum(np.bincount(h["peak_rank"][best], weights=odds, minlength=_PILOT_PEAKS))
+            return (
+                learn_promise(
+                    h["X_base"], np.array([look_of(c) for c in feat_names]), right, best[~is_t],
+                    fold[pair], fold[library.pair_id].astype(np.uint8), _GIVEN_UP[0], n_threads,
+                    per_fold=fold_train,
+                ),
+                max(3, 1 + int(np.searchsorted(within, (1.0 - _BEYOND) * within[-1]))),       # its right peaks are the clear ones, which are first more often
+                pilot_dec_rate,
+            )
+
         t_p2 = time.perf_counter()
-        h2 = _run_pass(ms2_tol, ms2_shift, ms1_tol, ms1_shift, sigma_sc, rt_lo_2, rt_hi_2, 3,
-                       raw_pick_mix=0.25, do_xby=True, run_nnls=True,
-                       pred_rt_all=pred_rt_2, rt_sigma_p=rt_sig_2, ms1_sig_p=ms1_sig, ms2_sig_p=ms2_sig)
+        promise, n_candidates, pilot_dec_rate = pilot() if n_pairs_u > 0 else (None, 3, 0.0)
+        t_pilot = time.perf_counter() - t_p2
+        h2 = extract(rt_lo_2, rt_hi_2, n_candidates, True, promise)
         t_extract = time.perf_counter() - t_p2
+        n_assigned_decoys_r = int((library.decoy_rank[strip_prec_ids] > 0).sum()) if cells is None else int(_last_assigned_decoys[0])
+        n_decoys_r = 0
         del rt_lo_2, rt_hi_2, run_idx_cpp, strip_prec_ids
 
+        strip_dts = [float(np.median(np.diff(rts[w_sc]))) for _, _, w_sc, _ in strips if w_sc.size > 1]
+        strip_dts = [d for d in strip_dts if d > 0.0]
+        med_dt_r = float(np.median(strip_dts)) if strip_dts else 0.05
+        rt_tol_comp_r = max(0.05, 1.5 * max(0.02, sigma_sc * med_dt_r))
         n_peaks_r = int(h2["prec_idx"].size) if h2 else 0
         win_part_r: dict[str, np.ndarray] | None = None
         rdiag_r: dict[str, Any] | None = None
         if h2 and n_peaks_r > 0:
             pidx2 = h2["prec_idx"]
-            pid2 = library.pair_id[pidx2].astype(np.int64)
             dr2 = library.decoy_rank[pidx2]
             ist2 = dr2 == 0
             rt2 = h2["rt_apex"].astype(np.float64)
             fw2 = h2["fwhm_scans"].astype(np.float64)
-            cv_gid2 = pair_cv_gid[pid2]
-            _raw_r2 = h2["rank_score"].astype(np.float64, copy=False)
-            if pred_rt_2 is not None and n_peaks_r > 0:
-                _rt_nll2 = np.abs(rt2 - pred_rt_2[pidx2].astype(np.float64)) / rt_sig_2
-                _rt_nll2 *= 1.027660372822083
-                base_s2 = _raw_r2 - _rt_nll2
-            else:
-                _rt_nll2 = None
-                base_s2 = _raw_r2
-            del pred_rt_2
-            ek2 = pidx2.astype(np.int64)
-            _fidx2 = {nm: i for i, nm in enumerate(feat_names)}
-            _icc2 = _fidx2.get("lib_cos_coel", -1)
-            _icp2 = _fidx2.get("coel_p_wmean", -1)
-            _sc_coel2 = None
-            _drp_coel2 = None
-            if _icc2 >= 0 and _icp2 >= 0 and n_peaks_r > 0:
-                _sc_c2_raw = (
-                    h2["X_base"][:, _icc2].astype(np.float64)
-                    * h2["X_base"][:, _icp2].astype(np.float64)
-                )
-                _sc_coel2 = (
-                    _sc_c2_raw - (robust_mad(_sc_c2_raw, floor=1e-4) / robust_mad(_raw_r2, floor=0.1)) * _rt_nll2
-                    if _rt_nll2 is not None
-                    else _sc_c2_raw
-                )
-                del _sc_c2_raw
-                _drp_coel2 = _delta_rank_peak_contiguous(_sc_coel2, ek2)
-            del _rt_nll2, _raw_r2
             pass2_seed_info = {"mode": "dual_union_infold"}
-            drp2 = _delta_rank_peak_contiguous(base_s2, ek2)
-            chosen_r, sc_r, rtz_r, rdiag_r = _dia_group_cv_rescore_and_pick(
-                h2["X_base"], drp2, feat_names, h2["is_staggered"].astype(bool),
-                base_s2, ist2, pid2, ek2, h2["peak_rank"], rt2, fw2,
-                library.irt if has_distinct_decoy_irt else pair_irt,
-                prec_rt_feats if has_distinct_decoy_irt and prec_rt_feats is not None else pair_rt_feats,
-                (rt_min_v, rt_max_v, cycle), rt_mod, float(sigma_sc * 1.4142135623730951 * 2.35482), m, n_threads,
-                cv_group_id=cv_gid2, rt_key=ek2 if has_distinct_decoy_irt else None, contiguous_entities=True,
-                alt_base_score=_sc_coel2, alt_delta_rank_peak=_drp_coel2,
-                more=_side_by_side(None if _direct_r is None else _direct_r.columns(pidx2, rt2, fw2 * cycle), None if mob is None else mob.evidence(pidx2, h2["mobility"])),
-            )
+            chosen_r, sc_r, rtz_r, rdiag_r, base_s2, drp2 = judge_peaks(h2)
             if library.displaced is not None and library.stratum is not None and _direct_r is not None:
                 won = pidx2[chosen_r]
                 sc_r = look_again_at_modified(
@@ -3810,7 +3890,32 @@ def _search_dia_pipeline(
                         h2["X_base"][np.ix_(chosen_r, [j for j, c in enumerate(feat_names) if "ms1" in c])],
                     ]), n_threads,
                 )
-            del cv_gid2, pid2, dr2, ek2, ist2, rt2, fw2, _sc_coel2, _drp_coel2
+            pidx_ch = pidx2[chosen_r]
+            sc_r = _compete_dia_fragments(
+                sc_r, pidx_ch, library.pair_id[pidx_ch].astype(np.int32), dr2[chosen_r],
+                np.zeros(chosen_r.size, dtype=np.int32),
+                h2["rt_apex"][chosen_r], h2["frag_areas"][chosen_r],
+                library, [ms2_tol], [rt_tol_comp_r], [s_lo_arr],
+                n_threads=n_threads,
+                strip=(h2["strip"][chosen_r] if mob is not None else np.full(chosen_r.size, -1, dtype=np.int32)),
+                mobility=(h2["mobility"][chosen_r, 0] if mob is not None else np.zeros(chosen_r.size, dtype=np.float32)),
+                run_mobility_tol=[np.inf if mob is None else 3.0 * math.sqrt(2.0) * mob.scatter],
+            )
+            sc_r = np.asarray(sc_r, dtype=np.float64)
+            n_pre_stage2_dec = int((~ist2[chosen_r]).sum())
+            if promise is not None and pilot_dec_rate > 0.0:
+                n_decoys_r = max(n_pre_stage2_dec, min(n_assigned_decoys_r, round(n_assigned_decoys_r * pilot_dec_rate)))
+            else:
+                n_decoys_r = n_pre_stage2_dec
+            # What has no chance is not carried on. Where a run has too little to learn from (a blank one, say), the scores are no odds, but what so many decoys outdo could not be called.
+            if rdiag_r["used_rescoring"]:
+                q_r, won_r = _fast_mk_qvalues(sc_r, ist2[chosen_r], library.pair_id[pidx2[chosen_r]].astype(np.int64), m, n_pairs_u)
+                least = least_worth(sc_r, sc_r, max(1, int((won_r & ist2[chosen_r] & (q_r <= 0.01)).sum())), _GIVEN_UP[1])
+            else:
+                least = -np.partition(-sc_r[~ist2[chosen_r]], _OUTDONE)[_OUTDONE] if int((~ist2[chosen_r]).sum()) > _OUTDONE else -np.inf
+            worth = np.flatnonzero(sc_r >= least)
+            chosen_r, sc_r, rtz_r = chosen_r[worth], sc_r[worth], rtz_r[worth]
+            del dr2, ist2, rt2, fw2
             # Keep only the single winning peak per precursor for this run (frees rejected peaks immediately!)
             win_part_r = {
                 "prec_idx": pidx2[chosen_r],
@@ -3834,14 +3939,12 @@ def _search_dia_pipeline(
                 "mobility": h2["mobility"][chosen_r, 0] if mob is not None else np.zeros(chosen_r.size, dtype=np.float32),
                 "strip": h2["strip"][chosen_r] if mob is not None else np.full(chosen_r.size, -1, dtype=np.int32),
             }
+            if chosen_r.size == 0:
+                win_part_r = None
             del h2, base_s2, drp2
             del chosen_r, pidx2, sc_r, rtz_r
 
         elapsed_r = time.perf_counter() - tr0
-        strip_dts = [float(np.median(np.diff(rts[w_sc]))) for _, _, w_sc, _ in strips if w_sc.size > 1]
-        strip_dts = [d for d in strip_dts if d > 0.0]
-        med_dt_r = float(np.median(strip_dts)) if strip_dts else 0.05
-        rt_tol_comp_r = max(0.05, 1.5 * max(0.02, sigma_sc * med_dt_r))
         cal_entry = {
             "n_windows": len(strips),
             "n_anchors": n_anch,
@@ -3860,6 +3963,10 @@ def _search_dia_pipeline(
             "rt_model_valid": bool(rt_mod.valid),
             "n_peaks_pass2": n_peaks_r,
             "pass2_extract_s": round(t_extract, 3),
+            "pilot_s": round(t_pilot, 3),
+            "least_evidence_kept": None if promise is None else [[round(b, 2) for b in judge] for judge in promise.least],
+            "n_candidates": n_candidates,
+            "n_precursors_kept": 0 if win_part_r is None else int(win_part_r["prec_idx"].size),
             "wall_s": round(elapsed_r, 3),
         }
         meta_entry = {
@@ -3967,7 +4074,7 @@ def _search_dia_pipeline(
         dia_runs.append({
             "fp": run_fp, "name": p.name, "path_str": str(p), "path": p, "fp_h": run_fp_h, "run_id": run_id,
             "win": win_part_r, "rdiag": rdiag_r, "meta": meta_entry, "cal": cal_entry, "ptm": raw_ptm_r,
-            "ms2_tol": float(ms2_tol), "rt_tol_comp": rt_tol_comp_r, "s_lo": s_lo_arr,
+            "ms2_tol": float(ms2_tol), "rt_tol_comp": rt_tol_comp_r, "s_lo": s_lo_arr, "n_decoys": n_decoys_r,
             "strips": strips if len(paths) >= 2 else None,
             "ms1_scans": ms1_scans if len(paths) >= 2 else None,
             "mobility": mob, "cells": cells if len(paths) >= 2 else None,
@@ -4023,14 +4130,7 @@ def _search_dia_pipeline(
     pid_c = library.pair_id[pidx_c].astype(np.int32)
     dr_c = library.decoy_rank[pidx_c]
     ist_c = dr_c == 0
-    own_score = _compete_dia_fragments(
-        win_d["score"], pidx_c, pid_c, dr_c, ridx_c,
-        win_d["rt_apex"], win_d["frag_areas"],
-        library, run_ms2_tol, run_rt_tol_comp, run_strip_lo,
-        n_threads=n_threads, strip=win_d["strip"], mobility=win_d["mobility"],
-        run_mobility_tol=[np.inf if rec_r["mobility"] is None else 3.0 * math.sqrt(2.0) * rec_r["mobility"].scatter for rec_r in dia_runs],
-    )
-    own_score = np.asarray(own_score, dtype=np.float64)
+    own_score = np.asarray(win_d["score"], dtype=np.float64)
     # Peptides and proteins of the whole library: one that was searched and not seen counts as well.
     known = t_lib_idx >= 0
     known[pid_c] = True
@@ -4044,7 +4144,7 @@ def _search_dia_pipeline(
     pep_of_row, pid_i64, pidx_i64 = orig_ids.astype(np.int64), pid_c.astype(np.int64), pidx_c.astype(np.int64)
     space = SearchSpace.complete(off_p, ids_p_arr, len(all_prots))
     not_disp_c = None if library.displaced is None else ~library.displaced[pidx_c]
-    own_global = _tail_align_multirun_scores(own_score, ist_c, pid_c, ridx_c, len(run_ids))
+    own_global = _tail_align_multirun_scores(own_score, ist_c, pid_c, ridx_c, len(run_ids), [rec_r["n_decoys"] for rec_r in dia_runs])
     prior_diag: dict[str, Any] = {}
     run_prec_q: np.ndarray | None = None
     mbr_fa_ov = None
@@ -4167,7 +4267,7 @@ def _search_dia_pipeline(
     # Proteins rest on what the peptides show by themselves: their prior came from the proteins.
     alone = of_pep[np.flatnonzero(_fast_collapse_and_fdr(own_global[of_pep], ist_c[of_pep], pep_of_row[of_pep], pep_entity[of_pep], m, n_il * (m + 1), n_il)[1])]
     del pep_best_m
-    groups = infer_protein_groups(own_global[alone], dr_c[alone].astype(np.int32), orig_ids[alone], off_p, ids_p_arr, all_prots, m, n_threads)
+    groups = infer_protein_groups(own_global[alone], dr_c[alone].astype(np.int32), orig_ids[alone], off_p, ids_p_arr, all_prots, m, n_threads, complete=True)
     proteins = groups.table
 
     # Materialize sequence/protein/protein_group strings via dense Arrow/object take (avoids 17.7M Python loops).
@@ -4201,7 +4301,7 @@ def _search_dia_pipeline(
             )
             _pbi_r = _mr[np.flatnonzero(_pbm_r)]
             _groups_r = infer_protein_groups(
-                own_score[_pbi_r], dr_c[_pbi_r].astype(np.int32), orig_ids[_pbi_r], off_p, ids_p_arr, all_prots, m, n_threads
+                own_score[_pbi_r], dr_c[_pbi_r].astype(np.int32), orig_ids[_pbi_r], off_p, ids_p_arr, all_prots, m, n_threads, complete=True
             )
             run_prot_q[_mr] = _groups_r.attested_q_of(orig_ids[_mr], dr_c[_mr], groups)
         precs_dict["run_protein_q"] = run_prot_q

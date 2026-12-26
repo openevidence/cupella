@@ -579,6 +579,7 @@ def infer_protein_groups(
     n_decoys_per_target: int,
     n_threads: int = 1,
     pep_il_seqs: dict[int, str] | None = None,
+    complete: bool = False,
 ) -> ProteinGroups:
     """Picked-protein parsimonious inference with exact Multi-Knockoff+ FDR (Savitski 2015 / The 2022).
 
@@ -587,6 +588,9 @@ def infer_protein_groups(
     exact Laplace-Bayes log-Bayes-factor over theta ~ Beta(1, 1), with single-peptide error probabilities from an
     isotonic fit that is cross-fitted over five protein-disjoint folds, the same for the target and every decoy.
     Without enough peptides for that fit (20 targets and 20 decoys in every training part) the best peptide counts.
+    `complete`: every listed peptide was searched, and what has no score was given up as hopeless. It then counts as a peptide
+    of its proteins that kept silent, and among the peptides of which some share is right; else both would depend on how many
+    were given up.
     """
     from . import _cupella_ext as ext
 
@@ -657,11 +661,14 @@ def infer_protein_groups(
         use_off, use_ids = ext.share_with_neighbours(
             pep_prot_offsets, pep_prot_ids, weight, best_sc, seen.astype(np.int32), [pep_il_seqs.get(x) or "" for x in seen.tolist()], n_threads,
         )
-    group_of, member, offset = ext.infer_protein_groups(use_off, use_ids, weight, name_hash, name_rank, seen.astype(np.int32))
+    searched = np.flatnonzero(pep_prot_offsets[1:] > pep_prot_offsets[:-1]) if complete else seen
+    group_of, member, offset = ext.infer_protein_groups(use_off, use_ids, weight, name_hash, name_rank, searched.astype(np.int32))
     n_groups = offset.size - 1
 
     # Bayes factor of every peptide, from the folds of proteins its group is not in.
-    fold = fold_of_protein[member[offset[:-1]]][group_of[op]]
+    fold_of_group = fold_of_protein[member[offset[:-1]]]
+    fold = fold_of_group[group_of[op]]
+    fold_searched = fold_of_group[group_of[searched]] if complete else None
     factor: np.ndarray | None = np.ones(op.size, dtype=np.float64) if n_decoys_per_target > 0 and n_groups >= 5 else None
     for f in range(5):
         here = fold == f
@@ -671,13 +678,18 @@ def infer_protein_groups(
         if curve is None:
             factor = None
             continue
-        lowest = 0.5 / float((~is_t[~here]).sum())
+        n_there = float((fold_searched != f).sum()) if fold_searched is not None else float(is_t[~here].sum())
+        if n_there < 1.0:
+            factor = None
+            continue
+        n_dec_there = max(float((~is_t[~here]).sum()), (m * n_there) if complete else 0.0)
+        lowest = 0.5 / max(1.0, n_dec_there)
         share = np.maximum(np.interp(sc[~here][is_t[~here]], *curve), lowest)
         n_true = float(np.sum(1.0 - np.clip((share / (1.0 - share)) / m, 1e-6, 1.0)))
         if n_true < 1.0:
             factor = None
             continue
-        pi1 = float(np.clip(n_true / float(is_t[~here].sum()), 1e-4, 0.99))
+        pi1 = float(np.clip(n_true / n_there, 1e-6, 0.99))
         share = np.maximum(np.interp(sc[here], *curve), lowest)
         error = np.clip((share / (1.0 - share)) / m, 1e-6, 1.0)
         factor[here] = ((1.0 - error) / error) * ((1.0 - pi1) / pi1)

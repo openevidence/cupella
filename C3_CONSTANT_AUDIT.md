@@ -1,9 +1,9 @@
-# CUPELLA 0.12.0 — Constant-Cliff Audit (`C3`)
+# CUPELLA 0.13.0 — Constant-Cliff Audit (`C3`)
 
-CUPELLA exposes zero user-facing tuning knobs, though it is not literally constant-free. Audited on `src_sha256 = 904caee6e0b88011ea0cce28a68cacb2a9f11461e2f379812a36ca3441dfb751` (`HEAD:src = aa22c17e7ac4098a23db571eeeeee8600cdacb6e`, 43 files under `src/`).
+CUPELLA exposes zero user-facing tuning knobs, though it is not literally constant-free. Audited on `src_sha256 = 30d0d327b939a1e6d39016613c0408b14e7820c1a55950efbdcda39a0cc90be0` (`HEAD:src = 380122c5d90b7f9d26e6037dde8de5265a8b24a0`, 43 files under `src/`).
 
 ## 1. Literal Inventory & Canonicalization Summary
-- **Python uppercase named constants:** 66 (all-scope constant assignments; 58 module-level uppercase names across `src/cupella/*.py`)
+- **Python uppercase named constants:** 96 (all-scope constant assignments; 74 module-level uppercase names across `src/cupella/*.py`)
 - **Retired in 0.8.0 (8 of 9 formerly open constants):**
   1. `pre_tol` multiplier (`6.0`, formerly `CLIFF/HEURISTIC`) — replaced by Grenander-PAVA tail boundary `det_linalg::grenander_precursor_tol` (`src/cupella/_core/rt_net.hpp:1136`, bound at `src/cupella/_core/bindings.cpp:1978`, called at `src/cupella/calibration.py:148`, clamped to 4–40 ppm with `<20`-match parametric fallback, `0.5x/2x` flat `<= 0.82%`).
   2. `a4_min_unclaimed = 2` (formerly `CLIFF/HEURISTIC`) — replaced by zero-constant continuous `u*(2-u)` unclaimed-cosine weighting (`src/cupella/_core/dia_core.hpp`).
@@ -197,3 +197,23 @@ Because every DIA feature column (including fragment mass-error features) now en
 | `_TREES`, `_STEP`, `_DEPTH`, `_SHARE`, `_LEAF`, `_SHRINK` | `src/cupella/evidence.py` | 100 / 0.3 / 4 / 0.2 / 40 / 10.0 | `HARMLESS_FLAT` | 0.5x/2x sweep across SWATH, *E. coli* lib, and *E. coli* lib-free: max change `<= 1.71%` precursors. |
 | `kSteps = 64`, `penalty` clamp `[1e-6, 1e8]`, Newton `promise < 1e-4` | `src/cupella/_core/evidence_core.hpp` | 64 / `[1e-6, 1e8]` / `1e-4` | `INFRA/GUARD` / `HARMLESS_FLAT` | 64-bin random-walk table with exact empirical-Bayes precision and row-order-invariant all-row radix edges (`kSample` and `kFew` retired). |
 | `_MOST_TURNS = 10`, monotone growth `1.005` | `src/cupella/engine.py` | 10 / 1.005 | `INFRA/GUARD` | Stops inner Judge refinement on the first `< +0.5%` step; `converged` logged in diagnostics. |
+
+### Time-Sorted Peak Index, 3-Look Early Candidate Pruning & Order-Based DIA Recognition (`dia_core.hpp`, `evidence.py`, `evidence_core.hpp`, `calibration.py`, `engine.py`, `fdr.py`)
+
+| Name / Expression | File | Value | Class | Audit Justification |
+|---|---|---:|---|---|
+| `_PILOT_PAIRS` | `src/cupella/engine.py` | 60,000 | `INFRA/TILE` | Swept `30k / 120k`: `<= 0.78%` PG change. |
+| `_PILOT_PEAKS` | `src/cupella/engine.py` | 10 | `HARMLESS_FLAT` | Swept `20`: `+1.58%` precs for `+45%` runtime. |
+| `_BEYOND` | `src/cupella/engine.py` | 0.005 | `HARMLESS_FLAT` | Swept `0.0025 / 0.01`: `<= 0.86%`. |
+| `n_candidates` floor | `src/cupella/engine.py` | 3 | `HARMLESS_FLAT` | Swept `2 / 5`: `<= 0.60%`. |
+| `_GIVEN_UP` | `src/cupella/engine.py` | `(1e-6, 1e-5)` | `HARMLESS_FLAT` | Swept `0.5x / 2x`: `<= 0.86%` / `<= 0.53%`. |
+| `_OUTDONE` | `src/cupella/engine.py` | 1000 | `INFRA/GUARD` | Decoy-only blank-run tail truncation when `used_rescoring == False`. |
+| `_FAR`, `_ONE_IN` | `src/cupella/evidence.py` | `0.03`, `8` | `HARMLESS_FLAT` | Exact Horvitz-Thompson ratio weight + canonical IEEE-754 SplitMix64 `e.lot`; swept `0.5x / 2x`: `<= 0.85%`. |
+| `learn_promise` min fold rows / `kLooks` | `src/cupella/evidence.py`, `evidence_core.hpp` | `25`, `3` | `INFRA/GUARD` | Fold sufficiency guard matching rescoring floor; 3 structural extraction stages. |
+| `MzInvertedIndex::kBins` / bin width / apex ppm radius | `src/cupella/_core/dia_core.hpp` | `200,000` / `0.01 Da` / `<= 3` scans | `INFRA/TILE` | Bit-exact `1t == Nt` time-partitioned m/z bin tiling. |
+| `detect_acquisition_mode` (`min_named`, `0.1 Da` key, `top2 >= 0.75`, `coverage >= 0.65`, `AIF >= 25 Da`) | `src/cupella/calibration.py` | `12`, `10.0/1e6`, `0.75`, `0.65`, `25.0` | `INFRA/GUARD` | Separates 300w Astral (2+ cycles), staggered DIA, diaPASEF, and AIF from DDA, multi-activation HCD+CID+ETD DDA, low-complexity DDA, and Targeted PRM. |
+| `pi1` lower clip (`complete=True`) | `src/cupella/fdr.py` | `1e-6` | `INFRA/GUARD` | Accommodates full-library silent-peptide denominator in `infer_protein_groups`. |
+
+- **0.13.0 confirmation (`swath_lib_df_2_4_8_v013`):** On `0.13.0` (`MzInvertedIndex` + 3-look `Promise` gate), sweeping `ms2_tol` Student-t `df = 2, 4, 8` on SWATH library gives `21,988 (+0.24%) / 21,936 / 21,626 (-1.41%)` precursors (`0.23%–0.26%` eFDP) — confirming `0 / 9` original DIA/DDA constant cliffs remain (`HARMLESS_FLAT`).
+
+- **0.13.0 infrastructure & auto-detection literals (`INFRA/TILE`):** `calibration.py` `1_000_000` (int64 window-key multiplier combining 0.1-Da `lo` and `hi` bounds without overflow), `0.75` (per-window top-2 successor concentration for periodic DIA vs random DDA), `0.65` (contiguous m/z union coverage separating DIA from narrow-band targeted PRM); `hgb_core.hpp` `kSubCap = 200_000` (deterministic content-hash quantile-binning row cap preserving 0-diff row-order invariance above 200,000 rows); `engine.py` `_OUTDONE = 1000` (decoy-only blank-run tail truncation when `used_rescoring == False`).

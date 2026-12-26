@@ -24,27 +24,65 @@ def robust_mad(x: np.ndarray, floor: float = 1e-6) -> float:
 
 
 def detect_acquisition_mode(meta: dict[str, Any]) -> str:
-    """Detect DIA vs DDA purely from repeated isolation-window tiling in MS2 scans."""
-    ms_level = np.asarray(meta["ms_level"])
-    ms2 = ms_level == 2
-    n_ms2 = int(ms2.sum())
-    if n_ms2 < 6:
+    """DIA cycles through contiguous isolation windows in a fixed order regardless of what elutes; DDA and targeted PRM either
+    pick precursors dynamically (low per-window successor concentration) or monitor sparse isolated m/z targets (low union m/z coverage)."""
+    ms2 = np.asarray(meta["ms_level"]) == 2
+    lo = np.asarray(meta["iso_lower"], dtype=np.float64)[ms2]
+    hi = np.asarray(meta["iso_upper"], dtype=np.float64)[ms2]
+    named = np.isfinite(lo) & np.isfinite(hi) & (lo > 0.0) & (hi > lo) & (hi < 1e5)
+    if 2 * int(named.sum()) < max(12, lo.size):
         return "dda"
-    lo = np.asarray(meta["iso_lower"])[ms2]
-    hi = np.asarray(meta["iso_upper"])[ms2]
-    widths = hi - lo
-    valid = (lo > 0.0) & (widths > 0.0)
-    if int(valid.sum()) < max(4, int(0.5 * n_ms2)):
+    lo_n, hi_n = lo[named], hi[named]
+    keys = np.round(lo_n * 10.0).astype(np.int64) * 1_000_000 + np.round(hi_n * 10.0).astype(np.int64)
+    uniq_k, first_idx, window = np.unique(keys, return_index=True, return_inverse=True)
+    n_u = int(uniq_k.size)
+    if n_u == 1:
+        # Single repeated window: All-Ion Fragmentation (wide >= 25 Da) vs single-target PRM/SIM
+        return "dia" if float(np.median(hi_n - lo_n)) >= 25.0 else "dda"
+    # Collapse consecutive identical-window scans (separates multi-activation HCD+CID+ETD DDA from DIA)
+    keep = np.empty(window.size, dtype=bool)
+    keep[0] = True
+    keep[1:] = window[1:] != window[:-1]
+    w = window[keep]
+    if w.size < 4:
         return "dda"
-    med_w = float(np.median(widths[valid]))
-    # Quantize window (lo, hi) to 0.1 Da bins and inspect reuse factor
-    keys = np.round(lo[valid] * 10.0).astype(np.int64) * 100000 + np.round(hi[valid] * 10.0).astype(np.int64)
-    uniq, counts = np.unique(keys, return_counts=True)
-    reuse = float(np.median(counts)) if counts.size > 0 else 1.0
-    # DIA repeats a finite grid of isolation windows (typically width >= 4 Da, or narrow-window reuse >= 5)
-    if (med_w >= 4.0 and reuse >= 3.0 and uniq.size <= max(200, n_ms2 // 3)) or (reuse >= 10.0 and uniq.size <= 150):
-        return "dia"
-    return "dda"
+    steps = w[:-1].astype(np.int64) * n_u + w[1:].astype(np.int64)
+    u_steps, counts = np.unique(steps, return_counts=True)
+    # Allow exact 2-cycle DIA (2 * U - 1 transitions across U unique transitions)
+    if 2 * int(u_steps.size) > int(steps.size) + 1:
+        return "dda"
+    # Per-window top-2 outgoing successor concentration (supports unidirectional, bidirectional, and 2-phase staggered DIA; rejects random low-complexity DDA)
+    src = u_steps // n_u
+    order = np.lexsort((-counts, src))
+    src_s, cnt_s = src[order], counts[order]
+    starts = np.flatnonzero(np.concatenate(([True], src_s[1:] != src_s[:-1])))
+    ends = np.concatenate((starts[1:], [src_s.size]))
+    top2 = 0
+    for a, b in zip(starts.tolist(), ends.tolist()):
+        top2 += int(cnt_s[a]) + (int(cnt_s[a + 1]) if a + 1 < b else 0)
+    if float(top2) / float(steps.size) < 0.75:
+        return "dda"
+    # Contiguous m/z union coverage across [min(lo), max(hi)] (merging gaps <= 0.5 Da) separates DIA from sparse Targeted PRM
+    ulo, uhi = lo_n[first_idx], hi_n[first_idx]
+    iv_ord = np.argsort(ulo, kind="mergesort")
+    ulo, uhi = ulo[iv_ord], uhi[iv_ord]
+    cur_lo, cur_hi = float(ulo[0]), float(uhi[0])
+    covered = 0.0
+    max_hi = cur_hi
+    for a_v, b_v in zip(ulo[1:].tolist(), uhi[1:].tolist()):
+        if b_v > max_hi:
+            max_hi = b_v
+        if a_v <= cur_hi + 0.5:
+            if b_v > cur_hi:
+                cur_hi = b_v
+        else:
+            covered += cur_hi - cur_lo
+            cur_lo, cur_hi = a_v, b_v
+    covered += cur_hi - cur_lo
+    span = max_hi - float(ulo[0])
+    if span <= 0.0 or covered / span < 0.65:
+        return "dda"
+    return "dia"
 
 
 def detect_ms2_resolution(run: Any, meta: dict[str, Any]) -> tuple[bool, float]:

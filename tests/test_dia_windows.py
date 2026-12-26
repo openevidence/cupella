@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from cupella import _cupella_ext as ext
+from cupella.calibration import detect_acquisition_mode
 
 
 def test_mass_error_of_winning_observation_across_scan_words() -> None:
@@ -48,3 +49,27 @@ def test_mass_error_of_winning_observation_across_scan_words() -> None:
     assert many.keys() == one.keys()
     for k, v in one.items():
         assert (v.dtype, v.shape, v.tobytes()) == (many[k].dtype, many[k].shape, many[k].tobytes())
+
+
+def test_dia_is_recognised_by_windows_that_return_in_a_fixed_order() -> None:
+    def mode(lower: np.ndarray, upper: np.ndarray, per_cycle: int) -> str:
+        """With a survey scan before every cycle."""
+        level = np.full(lower.size + lower.size // per_cycle, 2)
+        level[:: per_cycle + 1] = 1
+        lo, hi = np.zeros(level.size), np.zeros(level.size)
+        lo[level == 2], hi[level == 2] = lower, upper
+        return detect_acquisition_mode({"ms_level": level, "iso_lower": lo, "iso_upper": hi})
+
+    rng = np.random.default_rng(4)
+    narrow = 380.0 + 2.0 * np.arange(300)                               # 300 windows of 2 Th
+    assert mode(np.tile(narrow, 4), np.tile(narrow + 2.0, 4), 300) == "dia"
+    wide = 400.0 + 25.0 * np.arange(24)
+    both = np.concatenate((wide, wide + 12.5))                          # two cycles with shifted windows
+    assert mode(np.tile(both, 3), np.tile(both + 25.0, 3), 24) == "dia"
+    twice = np.concatenate((wide, wide[::-1]))                          # up and down: a window has two neighbours
+    assert mode(np.tile(twice, 3), np.tile(twice + 25.0, 3), 24) == "dia"
+    assert mode(np.full(40, 400.0), np.full(40, 1000.0), 1) == "dia"    # all ions at once
+    for width in (1.6, 8.0):                                            # around what elutes; so many that windows come back by chance
+        centre = rng.uniform(400.0, 1000.0, 90_000)
+        assert mode(centre - width / 2, centre + width / 2, 15) == "dda"
+    assert mode(np.zeros(60), np.zeros(60), 10) == "dda"                # the file does not name its windows

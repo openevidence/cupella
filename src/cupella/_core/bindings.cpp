@@ -2872,6 +2872,62 @@ PYBIND11_MODULE(_cupella_ext, m) {
     }, py::arg("run"), py::arg("ms1_scans"), py::arg("strip_scans_list"),
        py::arg("strip_parity_list"), py::arg("n_threads") = 0, py::keep_alive<0, 1>());
 
+    py::class_<Evidence>(m, "Evidence")
+        .def_readonly("start", &Evidence::start)
+        .def_readonly("penalty", &Evidence::penalty)
+        .def_property_readonly("columns", [](const Evidence& e) { return vec_to_np(e.column); })
+        .def_property_readonly("values", [](const Evidence& e) { return vec_to_np(e.value); })
+        .def_property_readonly("edges", [](const Evidence& e) { return vec_to_np(e.edge); })
+        .def_property_readonly("weights", [](const Evidence& e) { return vec_to_np(e.weight); })
+        .def_property_readonly("fitted", [](const Evidence& e) { return vec_to_np(e.fitted); })
+        .def_property_readonly("lot", [](const Evidence& e) { return vec_to_np(e.lot); })
+        .def("part", [](const Evidence& e, py::array_t<int32_t, py::array::c_style | py::array::forcecast> columns) { return part_of(e, columns.data(), columns.size()); }, py::arg("columns"))
+        .def("score", [](const Evidence& e, py::array_t<float, py::array::c_style | py::array::forcecast> base, py::array_t<float, py::array::c_style | py::array::forcecast> more, py::array_t<int32_t, py::array::c_style | py::array::forcecast> index, int n_threads) {
+            const auto mv = validate_hgb_matrices(base, more, "Evidence.score");
+            validate_hgb_row_idx(index, mv.n_rows, false, "index", "Evidence.score");
+            for (const int32_t c : e.column) if (c < 0 || c >= mv.d_b + mv.d_d) throw std::invalid_argument("Evidence.score: invalid column index");
+            std::vector<double> out;
+            { py::gil_scoped_release rel; out = score_evidence(e, mv.xb, mv.d_b, mv.xd, mv.d_d, index.data(), static_cast<int64_t>(index.size()), n_threads); }
+            return vec_to_np(out);
+        }, py::arg("base"), py::arg("more"), py::arg("index"), py::arg("n_threads"));
+
+    py::class_<Promise>(m, "Promise")
+        .def(py::init([](const std::vector<std::vector<const Evidence*>>& looks, const std::vector<double>& start, const std::vector<std::vector<double>>& least, py::array_t<uint8_t, py::array::c_style | py::array::forcecast> judge_of) {
+            if (judge_of.ndim() != 1) throw std::invalid_argument("Promise: judge_of must be 1D");
+            if (looks.empty() || start.size() != looks.size() || least.size() != looks.size()) throw std::invalid_argument("Promise: the looks of a judge, its start and its bars go together");
+            Promise p;
+            for (size_t f = 0; f < looks.size(); ++f) {
+                if (looks[f].size() != Promise::kLooks || least[f].size() != Promise::kLooks) throw std::invalid_argument("Promise: a judge looks three times");
+                Promise::Judge judge;
+                judge.start = start[f];
+                for (size_t k = 0; k < Promise::kLooks; ++k) {
+                    if (looks[f][k] == nullptr) throw std::invalid_argument("Promise: a look is missing");
+                    for (const int32_t c : looks[f][k]->column) if (c < 0 || c >= kDiaPackedNFeatCore) throw std::invalid_argument("Promise: a judge knows columns that a candidate does not have");
+                    judge.look[k] = *looks[f][k];
+                    judge.least[k] = least[f][k];
+                }
+                p.judge.push_back(std::move(judge));
+            }
+            p.judge_of.assign(judge_of.data(), judge_of.data() + judge_of.size());
+            for (const uint8_t f : p.judge_of) if (f >= p.judge.size()) throw std::invalid_argument("Promise: no such judge");
+            return p;
+        }), py::arg("looks"), py::arg("start"), py::arg("least"), py::arg("judge_of"))
+        .def_property_readonly("looks", [](const Promise& p) {
+            std::vector<std::vector<Evidence>> out;
+            for (const auto& j : p.judge) out.emplace_back(j.look.begin(), j.look.end());
+            return out;
+        })
+        .def_property_readonly("start", [](const Promise& p) {
+            std::vector<double> out;
+            for (const auto& j : p.judge) out.push_back(j.start);
+            return out;
+        })
+        .def_property_readonly("least", [](const Promise& p) {
+            std::vector<std::vector<double>> out;
+            for (const auto& j : p.judge) out.emplace_back(j.least.begin(), j.least.end());
+            return out;
+        });
+
     m.def("score_dia_all_strips_packed", [](
         const DiaRunIndex& ridx,
         py::array_t<int64_t, py::array::c_style | py::array::forcecast> strip_prec_off,
@@ -2893,9 +2949,11 @@ PYBIND11_MODULE(_cupella_ext, m) {
         bool run_nnls,
         py::array_t<float, py::array::c_style | py::array::forcecast> lib_pred_rt,
         double rt_sigma, int min_frag_hits, double ms1_sig_ppm, double ms2_sig_ppm,
-        std::optional<py::array_t<float, py::array::c_style | py::array::forcecast>> mobility_lo, std::optional<py::array_t<float, py::array::c_style | py::array::forcecast>> mobility_hi, double mobility_sigma, double mobility_slice
+        std::optional<py::array_t<float, py::array::c_style | py::array::forcecast>> mobility_lo, std::optional<py::array_t<float, py::array::c_style | py::array::forcecast>> mobility_hi, double mobility_sigma, double mobility_slice,
+        const Promise* promise
     ) {
         const int64_t n_lib = static_cast<int64_t>(lib_prec_mz.size());
+        if (promise != nullptr && static_cast<int64_t>(promise->judge_of.size()) != n_lib) throw std::invalid_argument("promise: one judge per library entry");
         if (mobility_lo.has_value() != mobility_hi.has_value() || (mobility_lo && (mobility_lo->size() != n_lib || mobility_hi->size() != n_lib)))
             throw std::invalid_argument("mobility windows: one lower and one upper end per library entry");
         const float* mob0 = mobility_lo ? mobility_lo->data() : nullptr;
@@ -2910,6 +2968,8 @@ PYBIND11_MODULE(_cupella_ext, m) {
         std::vector<PackedDiaHits> chunks;
         {
             py::gil_scoped_release rel;
+            std::optional<PromiseGate> gate;
+            if (promise != nullptr) gate.emplace(*promise, ms2_tol_ppm, ms1_sig_ppm);
             chunks = score_dia_all_strips_packed(
                 ridx, strip_prec_off.data(), strip_prec_ids.data(),
                 lib_prec_mz.data(), lib_prec_charge.data(),
@@ -2918,7 +2978,7 @@ PYBIND11_MODULE(_cupella_ext, m) {
                 ms2_tol_ppm, ms2_shift_ppm, ms1_tol_ppm, ms1_shift_ppm,
                 sigma_scans, top_p, n_threads, raw_pick_mix,
                 ppid, sbuf, soff, ux, run_nnls, pprt, rt_sigma,
-                min_frag_hits, ms1_sig_ppm, ms2_sig_ppm, mob0, mob1, mobility_sigma, mobility_slice
+                min_frag_hits, ms1_sig_ppm, ms2_sig_ppm, mob0, mob1, mobility_sigma, mobility_slice, gate ? &*gate : nullptr
             );
         }
         return packed_chunks_to_dict(chunks, n_threads);
@@ -2929,7 +2989,7 @@ PYBIND11_MODULE(_cupella_ext, m) {
        py::arg("sigma_scans"), py::arg("top_p"), py::arg("n_threads"), py::arg("raw_pick_mix"),
        py::arg("lib_pair_id"), py::arg("seq_buf"), py::arg("seq_off"), py::arg("lib_use_xby"),
        py::arg("run_nnls"), py::arg("lib_pred_rt"), py::arg("rt_sigma"), py::arg("min_frag_hits"),
-       py::arg("ms1_sig_ppm"), py::arg("ms2_sig_ppm"), py::arg("mobility_lo") = py::none(), py::arg("mobility_hi") = py::none(), py::arg("mobility_sigma") = 0.0, py::arg("mobility_slice") = 0.0);
+       py::arg("ms1_sig_ppm"), py::arg("ms2_sig_ppm"), py::arg("mobility_lo") = py::none(), py::arg("mobility_hi") = py::none(), py::arg("mobility_sigma") = 0.0, py::arg("mobility_slice") = 0.0, py::arg("promise") = py::none());
 
     m.def("predict_dia_rt", [](
         py::array_t<double, py::array::c_style | py::array::forcecast> irt,
@@ -2988,10 +3048,12 @@ PYBIND11_MODULE(_cupella_ext, m) {
         py::array_t<int32_t, py::array::c_style | py::array::forcecast> col_map,
         int max_iter, double lr, double l2_reg,
         int max_depth, int max_leaf_nodes, int min_samples_leaf,
-        uint64_t seed, int n_threads, std::optional<py::array_t<double, py::array::c_style | py::array::forcecast>> start, double columns
+        uint64_t seed, int n_threads, std::optional<py::array_t<double, py::array::c_style | py::array::forcecast>> start, double columns,
+        std::optional<py::array_t<float, py::array::c_style | py::array::forcecast>> weight
     ) {
         const auto mv = validate_hgb_matrices(X_base, X_dyn, "fit_hgb_indexed_cpp");
         if (start) validate_hgb_1d_len(*start, mv.n_rows, "start", "fit_hgb_indexed_cpp");
+        if (weight) validate_hgb_1d_len(*weight, static_cast<int64_t>(fit_idx.size()), "weight", "fit_hgb_indexed_cpp");
         validate_hgb_row_idx(fit_idx, mv.n_rows, true, "fit_idx", "fit_hgb_indexed_cpp");
         validate_hgb_1d_len(y_fit, static_cast<int64_t>(fit_idx.size()), "y_fit", "fit_hgb_indexed_cpp");
         if (col_map.ndim() != 1 || col_map.size() > std::numeric_limits<int32_t>::max())
@@ -3004,7 +3066,7 @@ PYBIND11_MODULE(_cupella_ext, m) {
                 fit_idx.data(), y_fit.data(), static_cast<int32_t>(fit_idx.size()),
                 col_map.data(), static_cast<int32_t>(col_map.size()),
                 max_iter, lr, l2_reg, max_depth, max_leaf_nodes, min_samples_leaf, seed, n_threads,
-                start ? start->data() : nullptr, columns
+                start ? start->data() : nullptr, columns, weight ? weight->data() : nullptr
             );
         }
         return py::make_tuple(
@@ -3012,24 +3074,7 @@ PYBIND11_MODULE(_cupella_ext, m) {
             vec_to_np(mdl.value), vec_to_np(mdl.left), vec_to_np(mdl.right),
             vec_to_np(mdl.is_leaf), vec_to_np(mdl.miss_left), mdl.baseline
         );
-    }, py::arg("X_base"), py::arg("X_dyn"), py::arg("fit_idx"), py::arg("y_fit"), py::arg("col_map"), py::arg("max_iter"), py::arg("lr"), py::arg("l2_reg"), py::arg("max_depth"), py::arg("max_leaf_nodes"), py::arg("min_samples_leaf"), py::arg("seed"), py::arg("n_threads"), py::arg("start") = py::none(), py::arg("columns") = 1.0);
-
-    py::class_<Evidence>(m, "Evidence")
-        .def_readonly("start", &Evidence::start)
-        .def_readonly("penalty", &Evidence::penalty)
-        .def_property_readonly("columns", [](const Evidence& e) { return vec_to_np(e.column); })
-        .def_property_readonly("values", [](const Evidence& e) { return vec_to_np(e.value); })
-        .def_property_readonly("edges", [](const Evidence& e) { return vec_to_np(e.edge); })
-        .def_property_readonly("weights", [](const Evidence& e) { return vec_to_np(e.weight); })
-        .def_property_readonly("fitted", [](const Evidence& e) { return vec_to_np(e.fitted); })
-        .def("score", [](const Evidence& e, py::array_t<float, py::array::c_style | py::array::forcecast> base, py::array_t<float, py::array::c_style | py::array::forcecast> more, py::array_t<int32_t, py::array::c_style | py::array::forcecast> index, int n_threads) {
-            const auto mv = validate_hgb_matrices(base, more, "Evidence.score");
-            validate_hgb_row_idx(index, mv.n_rows, false, "index", "Evidence.score");
-            for (const int32_t c : e.column) if (c >= mv.d_b + mv.d_d) throw std::invalid_argument("Evidence.score: fewer columns than in training");
-            std::vector<double> out;
-            { py::gil_scoped_release rel; out = score_evidence(e, mv.xb, mv.d_b, mv.xd, mv.d_d, index.data(), static_cast<int64_t>(index.size()), n_threads); }
-            return vec_to_np(out);
-        }, py::arg("base"), py::arg("more"), py::arg("index"), py::arg("n_threads"));
+    }, py::arg("X_base"), py::arg("X_dyn"), py::arg("fit_idx"), py::arg("y_fit"), py::arg("col_map"), py::arg("max_iter"), py::arg("lr"), py::arg("l2_reg"), py::arg("max_depth"), py::arg("max_leaf_nodes"), py::arg("min_samples_leaf"), py::arg("seed"), py::arg("n_threads"), py::arg("start") = py::none(), py::arg("columns") = 1.0, py::arg("weight") = py::none());
 
     m.def("fit_evidence", [](py::array_t<float, py::array::c_style | py::array::forcecast> base, py::array_t<float, py::array::c_style | py::array::forcecast> more, py::array_t<int32_t, py::array::c_style | py::array::forcecast> index,
                              py::array_t<float, py::array::c_style | py::array::forcecast> right, py::array_t<int32_t, py::array::c_style | py::array::forcecast> columns, const Evidence* like, int n_threads) {

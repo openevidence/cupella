@@ -8,6 +8,7 @@
 #include "dia_core.hpp"
 #include "hgb_core.hpp"
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -25,6 +26,7 @@ struct Evidence {
     std::vector<double> value;          // kSteps + 1 for every column: what a step adds to the log odds, the last for a missing value
     std::vector<double> weight;         // of every standardized table
     std::vector<double> fitted;         // log odds of the training rows
+    std::vector<uint32_t> lot;          // a number for every training row, drawn by what it shows and not by where it stands
     double start = 0.0, penalty = 0.0;
 };
 
@@ -406,6 +408,7 @@ inline Evidence fit_evidence(const float* base, int64_t n_base, const float* mor
     const size_t A = active.size();
     e.column.resize(A); e.edge.resize(A * S); e.value.resize(A * W); e.weight.assign(A, 0.0);
     e.fitted.assign(static_cast<size_t>(n), e.start);
+    e.lot.assign(static_cast<size_t>(n), 0);
     if (A == 0) return e;
     std::vector<float> values(A * W);
     for (size_t a = 0; a < A; ++a) for (size_t s = 0; s < W; ++s) values[a * W + s] = static_cast<float>(table[active[a] * W + s]);
@@ -418,7 +421,7 @@ inline Evidence fit_evidence(const float* base, int64_t n_base, const float* mor
             if (b < like->column.size() && like->column[b] == column[active[a]]) weight[a] = like->weight[b];
         }
         weight[A] = like->start;
-        e.penalty = like->penalty;
+        e.penalty = std::min(like->penalty, static_cast<double>(A));
     }
     weigh_tables({step.get(), C, right, n, active.data(), A, values.data()}, weight, e.penalty, nt);
     e.start = weight[A];
@@ -433,8 +436,21 @@ inline Evidence fit_evidence(const float* base, int64_t n_base, const float* mor
 #endif
     for (int64_t k = 0; k < n; ++k) {
         double z = e.start;
-        for (size_t a = 0; a < A; ++a) z += e.value[a * W + step[static_cast<size_t>(k) * C + active[a]]];
+        uint64_t mixed = 0x9E3779B97F4A7C15ULL;
+        for (size_t a = 0; a < A; ++a) {
+            const uint8_t s = step[static_cast<size_t>(k) * C + active[a]];
+            z += e.value[a * W + s];
+            const float fv = x.at(k, e.column[a]);
+            const uint32_t bits = (fv == 0.0f) ? 0u : (std::isnan(fv) ? 0x7FC00000u : std::bit_cast<uint32_t>(fv));
+            mixed = (mixed ^ static_cast<uint64_t>(bits) ^ (static_cast<uint64_t>(s) << 32)) * 0x9E3779B97F4A7C15ULL;
+        }
+        mixed ^= mixed >> 30;
+        mixed *= 0xBF58476D1CE4E5B9ULL;
+        mixed ^= mixed >> 27;
+        mixed *= 0x94D049BB133111EBULL;
+        mixed ^= mixed >> 31;
         e.fitted[static_cast<size_t>(k)] = z;
+        e.lot[static_cast<size_t>(k)] = static_cast<uint32_t>(mixed >> 32);
     }
     return e;
 }
@@ -463,5 +479,53 @@ inline std::vector<double> score_evidence(const Evidence& e, const float* base, 
     }
     return out;
 }
+
+// The evidence of some of the columns of `e`, without the log odds to start from.
+inline Evidence part_of(const Evidence& e, const int32_t* column, int64_t n) {
+    constexpr size_t S = Evidence::kSteps, W = S + 1;
+    Evidence p;
+    for (size_t a = 0; a < e.column.size(); ++a) {
+        if (std::find(column, column + n, e.column[a]) == column + n) continue;
+        p.column.push_back(e.column[a]);
+        p.weight.push_back(e.weight[a]);
+        p.edge.insert(p.edge.end(), e.edge.begin() + static_cast<std::ptrdiff_t>(a * S), e.edge.begin() + static_cast<std::ptrdiff_t>((a + 1) * S));
+        p.value.insert(p.value.end(), e.value.begin() + static_cast<std::ptrdiff_t>(a * W), e.value.begin() + static_cast<std::ptrdiff_t>((a + 1) * W));
+    }
+    return p;
+}
+
+// Which candidates of a run are worth keeping: evidence taught on a part of the peptide families, and the least that is promising
+// after every look at a candidate. Every library entry is judged by the evidence that never saw its family.
+struct Promise {
+    static constexpr size_t kLooks = 3;
+    struct Judge {
+        std::array<Evidence, kLooks> look;      // what every look adds
+        double start = 0.0;                     // the log likelihood ratio before the first
+        std::array<double, kLooks> least{};     // to go on after it
+    };
+    std::vector<Judge> judge;
+    std::vector<uint8_t> judge_of;              // for every library entry
+};
+
+struct PromiseGate final : CandidateGate {
+    const Promise& p;
+    double per_ms2_tolerance, per_ms1_scatter;
+    PromiseGate(const Promise& promise, double ms2_tol_ppm, double ms1_sig_ppm)
+        : p(promise), per_ms2_tolerance(1.0 / std::max(1.0, ms2_tol_ppm)), per_ms1_scatter(1.0 / std::max(1.0, ms1_sig_ppm)) {}
+    bool promising(const DiaPeakHit& h, int look, double& z) const noexcept override {
+        constexpr size_t W = static_cast<size_t>(Evidence::kSteps) + 1, C = static_cast<size_t>(kDiaPackedNFeatCore);
+        std::array<float, C> all, values;
+        std::array<int32_t, C> at;
+        candidate_columns(h, per_ms2_tolerance, per_ms1_scatter, all.data());
+        const Promise::Judge& j = p.judge[p.judge_of[static_cast<size_t>(h.prec_idx)]];
+        const Evidence& e = j.look[static_cast<size_t>(look)];
+        const size_t A = e.column.size();
+        for (size_t a = 0; a < A; ++a) values[a] = all[static_cast<size_t>(e.column[a])];
+        evidence_detail::steps_of(values.data(), e.edge.data(), A, at.data());
+        if (look == 0) z = j.start;
+        for (size_t a = 0; a < A; ++a) z += e.value[a * W + static_cast<size_t>(at[a])];
+        return z >= j.least[static_cast<size_t>(look)];
+    }
+};
 
 } // namespace cupella

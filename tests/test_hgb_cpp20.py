@@ -264,6 +264,28 @@ def test_trees_can_start_from_a_score_of_every_row() -> None:
             call(np.full(n, np.nan))
 
 
+def test_a_weight_counts_like_repeated_rows() -> None:
+    rng = np.random.default_rng(8)
+    x = rng.integers(0, 9, (400, 5)).astype(np.float32)
+    y = (x[:, 0] * x[:, 1] + rng.normal(0.0, 8.0, 400) > 20.0).astype(np.float32)
+    times = rng.integers(1, 4, 400)
+    none = np.empty((400, 0), dtype=np.float32)
+
+    def fit(rows: np.ndarray, weight: np.ndarray | None) -> tuple[np.ndarray, ...]:
+        start = np.full(400, -0.3)
+        return ext.fit_hgb_indexed_cpp(x, none, rows.astype(np.int32), y[rows], np.arange(5, dtype=np.int32), 12, 0.3, 1.0, 3, 7, 1, 5, 2, start, 1.0, weight)
+
+    every = np.arange(400)
+    weighted, repeated = fit(every, times.astype(np.float32)), fit(np.repeat(every, times), None)
+    np.testing.assert_allclose(
+        ext.score_hgb_trees_indexed(x, none, every.astype(np.int32), *weighted, 1), ext.score_hgb_trees_indexed(x, none, every.astype(np.int32), *repeated, 1), atol=1e-5,
+    )
+    assert np.array_equal(fit(every, np.ones(400, np.float32))[3], fit(every, None)[3])
+    for bad in (np.zeros(400, np.float32), np.full(400, np.nan, np.float32), np.ones(399, np.float32)):
+        with pytest.raises(ValueError):
+            fit(every, bad)
+
+
 def test_hgb_score_trees_cyclic_topology_fails_closed() -> None:
     code = (
         "import numpy as np; from cupella import _cupella_ext as ext\n"

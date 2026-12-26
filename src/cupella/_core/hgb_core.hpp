@@ -76,35 +76,36 @@ inline u64 splitmix64_hgb(u64& x) noexcept {
 struct Bin {
     double g = 0.0;
     double h = 0.0;
+    double w = 0.0;
     u32 n = 0;
-    inline void add(float a, float b) noexcept { g += static_cast<double>(a); h += static_cast<double>(b); ++n; }
-    inline void add(const Bin& o) noexcept { g += o.g; h += o.h; n += o.n; }
-    inline void remove(const Bin& o) noexcept { g -= o.g; h -= o.h; n -= o.n; }
+    inline void add(const Bin& o) noexcept { g += o.g; h += o.h; w += o.w; n += o.n; }
+    inline void remove(const Bin& o) noexcept { g -= o.g; h -= o.h; w -= o.w; n -= o.n; }
 };
 
-struct alignas(16) Duo { double g, h; };
+struct Duo { double g, h, w; };
 struct alignas(64) Sums { Duo bank[2][kMaxBins]; };
 struct alignas(64) Occupied { u32 bank[2][kMaxBins]; };
-struct alignas(64) Marks { u32 count[kMaxBins]; };
-struct Gradient { float g, h; };
+struct alignas(64) Marks { u32 count[kMaxBins]; double w[kMaxBins]; };
+struct Gradient { float g = 0.0f, h = 0.0f, w = 1.0f; };
 
-template <bool First>
+template <int Field>
 inline double sum128(const Bin* b) noexcept {
-    auto v = [&](int i) noexcept { return First ? b[i].g : b[i].h; };
+    auto v = [&](int i) noexcept { return Field == 0 ? b[i].g : (Field == 1 ? b[i].h : b[i].w); };
     double a[8];
     for (int j = 0; j < 8; ++j) a[j] = v(j);
     for (int k = 8; k < 128; k += 8) for (int j = 0; j < 8; ++j) a[j] += v(k + j);
     return ((a[0] + a[1]) + (a[2] + a[3])) + ((a[4] + a[5]) + (a[6] + a[7]));
 }
-template <bool First>
+template <int Field>
 inline double sum256(const Bin* b) noexcept {
-    return sum128<First>(b) + sum128<First>(b + 128);
+    return sum128<Field>(b) + sum128<Field>(b + 128);
 }
 
 struct Split {
     double gain = -1.0;
     double g = 0.0;
     double h = 0.0;
+    double left_w = 0.0;
     int col = -1;
     int bin = -1;
     int left = 0;
@@ -119,6 +120,7 @@ struct Node {
     int child = -1;
     double g = 0.0;
     double h = 0.0;
+    double w = 0.0;
     double value = 0.0;
     Split split;
 };
@@ -163,43 +165,46 @@ inline Split best_split_col(
 ) noexcept {
     const double now = u.g * u.value;
     Split top;
+    const double min_w = static_cast<double>(min_leaf) - 1e-9;
     // Direction 0: missing (bin 255) goes RIGHT (scan k = 0 .. n_bins - 2)
     {
-        double gl = 0.0, hl = 0.0;
+        double gl = 0.0, hl = 0.0, wl = 0.0;
         int nl = 0;
         for (int k = 0; k < n_bins - 1; ++k) {
             nl += static_cast<int>(b[k].n);
             gl += b[k].g;
             hl += b[k].h;
-            if (nl < min_leaf) continue;
-            if (u.n - nl < min_leaf) break;
+            wl += b[k].w;
+            if (nl < 1 || wl < min_w) continue;
+            if (u.n - nl < 1 || u.w - wl < min_w) break;
             if (hl < kMinHess) continue;
             const double hr = u.h - hl;
             if (hr < kMinHess) break;
             const double gr = u.g - gl;
             const double gain = (now - gl * leaf_val(gl, hl, l2)) - gr * leaf_val(gr, hr, l2);
             if (gain > top.gain && gain > 0.0) {
-                top = Split{gain, gl, hl, col, k, nl, 0};
+                top = Split{gain, gl, hl, wl, col, k, nl, 0};
             }
         }
     }
     // Direction 1: if NaN exists in column (bin 255), also try sending missing LEFT
     if (has_nan && b[255].n > 0) {
-        double gl = b[255].g, hl = b[255].h;
+        double gl = b[255].g, hl = b[255].h, wl = b[255].w;
         int nl = static_cast<int>(b[255].n);
         for (int k = 0; k < n_bins - 1; ++k) {
             nl += static_cast<int>(b[k].n);
             gl += b[k].g;
             hl += b[k].h;
-            if (nl < min_leaf) continue;
-            if (u.n - nl < min_leaf) break;
+            wl += b[k].w;
+            if (nl < 1 || wl < min_w) continue;
+            if (u.n - nl < 1 || u.w - wl < min_w) break;
             if (hl < kMinHess) continue;
             const double hr = u.h - hl;
             if (hr < kMinHess) break;
             const double gr = u.g - gl;
             const double gain = (now - gl * leaf_val(gl, hl, l2)) - gr * leaf_val(gr, hr, l2);
             if (gain > top.gain && gain > 0.0) {
-                top = Split{gain, gl, hl, col, k, nl, 1};
+                top = Split{gain, gl, hl, wl, col, k, nl, 1};
             }
         }
     }
@@ -261,7 +266,7 @@ inline BinnedData bin_indexed_f32(
     const float* X_dyn, int64_t d_dyn,
     const int32_t* idx, int32_t n_fit,
     const int32_t* col_map, int32_t d_use,
-    u64 seed, int n_threads
+    u64 seed, int n_threads, const float* weight = nullptr
 ) {
     BinnedData bd;
     bd.n = n_fit;
@@ -271,23 +276,49 @@ inline BinnedData bin_indexed_f32(
     bd.has_nan.assign(static_cast<size_t>(d_use), 0);
     bd.thresholds.assign(static_cast<size_t>(d_use) * kMaxBins, 0.0);
 
-    // Deterministic sample indices (up to 200,000 rows, identical across thread counts!)
+    // Row-order-invariant content-hash sample indices (up to 200,000 rows, identical across row permutations and thread counts!)
     constexpr int32_t kSubCap = 200000;
     std::vector<int32_t> samp_rows;
+    std::vector<float> samp_w;
     if (n_fit <= kSubCap) {
         samp_rows.resize(static_cast<size_t>(n_fit));
         for (int32_t i = 0; i < n_fit; ++i) samp_rows[static_cast<size_t>(i)] = idx[i];
+        if (weight != nullptr) samp_w.assign(weight, weight + n_fit);
     } else {
+        std::vector<std::pair<u64, int32_t>> keys(static_cast<size_t>(n_fit));
+        [[maybe_unused]] const int nt_h = std::max(1, n_threads);
+#ifdef _OPENMP
+        #pragma omp parallel for num_threads(nt_h) schedule(static)
+#endif
+        for (int32_t i = 0; i < n_fit; ++i) {
+            const int32_t row = idx[i];
+            const float* xb_r = X_base + static_cast<int64_t>(row) * d_base;
+            const float* xd_r = (d_dyn > 0) ? (X_dyn + static_cast<int64_t>(row) * d_dyn) : nullptr;
+            u64 h = seed ^ 0xD1B54A32D192ED03ULL;
+            for (int32_t j = 0; j < d_use; ++j) {
+                const int32_t rc = col_map[j];
+                const float fv = (rc < d_base) ? xb_r[rc] : xd_r[rc - d_base];
+                const u32 bits = (fv == 0.0f) ? 0u : (std::isnan(fv) ? 0x7FC00000u : std::bit_cast<u32>(fv));
+                h = (h ^ static_cast<u64>(bits)) * 0x9E3779B97F4A7C15ULL;
+            }
+            if (weight != nullptr) {
+                const float wv = weight[i];
+                const u32 wbits = (wv == 0.0f) ? 0u : std::bit_cast<u32>(wv);
+                h = (h ^ static_cast<u64>(wbits)) * 0x9E3779B97F4A7C15ULL;
+            }
+            h ^= h >> 30; h *= 0xBF58476D1CE4E5B9ULL;
+            h ^= h >> 27; h *= 0x94D049BB133111EBULL;
+            h ^= h >> 31;
+            keys[static_cast<size_t>(i)] = {h, i};
+        }
+        std::nth_element(keys.begin(), keys.begin() + kSubCap, keys.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
         samp_rows.resize(static_cast<size_t>(kSubCap));
-        // Deterministic reservoir-free stratified selection seeded by `seed`
-        u64 st = seed ^ 0xD1B54A32D192ED03ULL;
-        const double step = static_cast<double>(n_fit) / static_cast<double>(kSubCap);
+        if (weight != nullptr) samp_w.resize(static_cast<size_t>(kSubCap));
         for (int32_t i = 0; i < kSubCap; ++i) {
-            int32_t lo = static_cast<int32_t>(i * step);
-            int32_t hi = std::min(n_fit, static_cast<int32_t>((i + 1) * step));
-            int32_t span = std::max<int32_t>(1, hi - lo);
-            int32_t pick = lo + static_cast<int32_t>(splitmix64_hgb(st) % static_cast<u64>(span));
-            samp_rows[static_cast<size_t>(i)] = idx[pick];
+            const int32_t fi = keys[static_cast<size_t>(i)].second;
+            samp_rows[static_cast<size_t>(i)] = idx[fi];
+            if (weight != nullptr) samp_w[static_cast<size_t>(i)] = weight[fi];
         }
     }
 
@@ -322,40 +353,82 @@ inline BinnedData bin_indexed_f32(
 #endif
     for (int32_t c = 0; c < d_use; ++c) {
         const float* sc_c = samp_cols.data() + static_cast<size_t>(c) * n_samp;
-        std::vector<float> vals;
-        vals.reserve(n_samp);
-        for (size_t i = 0; i < n_samp; ++i) {
-            float v = sc_c[i];
-            if (std::isfinite(v)) vals.push_back(v);
-        }
         double* th = bd.thresholds.data() + static_cast<size_t>(c) * kMaxBins;
         double* tp = th_pad.data() + static_cast<size_t>(c) * 256;
         int n_th = 0;
-        if (vals.size() >= 2) {
-            sort_floats(vals);
-            std::vector<double> uniq;
-            uniq.reserve(257);
-            uniq.push_back(static_cast<double>(vals[0]));
-            for (size_t i = 1; i < vals.size(); ++i) {
-                double dv = static_cast<double>(vals[i]);
-                if (dv > uniq.back()) {
-                    uniq.push_back(dv);
-                    if (uniq.size() > 255) break;
+        if (weight == nullptr) {
+            std::vector<float> vals;
+            vals.reserve(n_samp);
+            for (size_t i = 0; i < n_samp; ++i) {
+                float v = sc_c[i];
+                if (std::isfinite(v)) vals.push_back(v);
+            }
+            if (vals.size() >= 2) {
+                sort_floats(vals);
+                std::vector<double> uniq;
+                uniq.reserve(257);
+                uniq.push_back(static_cast<double>(vals[0]));
+                for (size_t i = 1; i < vals.size(); ++i) {
+                    double dv = static_cast<double>(vals[i]);
+                    if (dv > uniq.back()) {
+                        uniq.push_back(dv);
+                        if (uniq.size() > 255) break;
+                    }
+                }
+                if (uniq.size() <= 255) {
+                    for (size_t k = 0; k + 1 < uniq.size(); ++k) {
+                        double mid = 0.5 * (uniq[k] + uniq[k + 1]);
+                        if (std::isfinite(mid) && (n_th == 0 || mid > th[n_th - 1])) th[n_th++] = mid;
+                    }
+                } else {
+                    const size_t nv = vals.size();
+                    for (int k = 1; k <= 254; ++k) {
+                        double pos = (static_cast<double>(k) * static_cast<double>(nv - 1)) / 255.0;
+                        size_t i0 = static_cast<size_t>(pos);
+                        size_t i1 = std::min(nv - 1, i0 + 1);
+                        double mid = 0.5 * (static_cast<double>(vals[i0]) + static_cast<double>(vals[i1]));
+                        if (std::isfinite(mid) && (n_th == 0 || mid > th[n_th - 1])) th[n_th++] = mid;
+                    }
                 }
             }
-            if (uniq.size() <= 255) {
-                for (size_t k = 0; k + 1 < uniq.size(); ++k) {
-                    double mid = 0.5 * (uniq[k] + uniq[k + 1]);
-                    if (std::isfinite(mid) && (n_th == 0 || mid > th[n_th - 1])) th[n_th++] = mid;
+        } else {
+            std::vector<std::pair<float, float>> vw;
+            vw.reserve(n_samp);
+            for (size_t i = 0; i < n_samp; ++i) {
+                float v = sc_c[i];
+                if (std::isfinite(v)) vw.emplace_back(v, samp_w[i]);
+            }
+            if (vw.size() >= 2) {
+                std::sort(vw.begin(), vw.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+                // Collapse equal values into unique (val, sum_w) pairs so tie blocks with mixed weights are strictly permutation-invariant.
+                std::vector<std::pair<double, double>> uv;
+                uv.reserve(std::min<size_t>(vw.size(), 4096));
+                for (size_t i = 0; i < vw.size(); ++i) {
+                    const double dv = static_cast<double>(vw[i].first);
+                    const double dw = static_cast<double>(vw[i].second);
+                    if (!uv.empty() && dv == uv.back().first) {
+                        uv.back().second += dw;
+                    } else {
+                        uv.emplace_back(dv, dw);
+                    }
                 }
-            } else {
-                const size_t nv = vals.size();
-                for (int k = 1; k <= 254; ++k) {
-                    double pos = (static_cast<double>(k) * static_cast<double>(nv - 1)) / 255.0;
-                    size_t i0 = static_cast<size_t>(pos);
-                    size_t i1 = std::min(nv - 1, i0 + 1);
-                    double mid = 0.5 * (static_cast<double>(vals[i0]) + static_cast<double>(vals[i1]));
-                    if (std::isfinite(mid) && (n_th == 0 || mid > th[n_th - 1])) th[n_th++] = mid;
+                if (uv.size() <= 255) {
+                    for (size_t k = 0; k + 1 < uv.size(); ++k) {
+                        double mid = 0.5 * (uv[k].first + uv[k + 1].first);
+                        if (std::isfinite(mid) && (n_th == 0 || mid > th[n_th - 1])) th[n_th++] = mid;
+                    }
+                } else {
+                    std::vector<double> cw(uv.size());
+                    double tot_w = 0.0;
+                    for (size_t i = 0; i < uv.size(); ++i) { tot_w += uv[i].second; cw[i] = tot_w; }
+                    size_t ptr = 0;
+                    for (int k = 1; k <= 254; ++k) {
+                        const double target = (static_cast<double>(k) * tot_w) / 255.0;
+                        while (ptr + 1 < uv.size() && cw[ptr] < target) ++ptr;
+                        const size_t i1 = std::min(uv.size() - 1, ptr + 1);
+                        double mid = 0.5 * (uv[ptr].first + uv[i1].first);
+                        if (std::isfinite(mid) && (n_th == 0 || mid > th[n_th - 1])) th[n_th++] = mid;
+                    }
                 }
             }
         }
@@ -432,11 +505,14 @@ inline BinnedData bin_indexed_f32(
 struct LogisticLoss {
     const float* labels;
     int n;
+    const float* weight = nullptr;      // of every row; one without them
     inline bool operator()(int t, int workers, const double* raw, Gradient* out) const noexcept {
         const int end = lower_bound_of(n, workers, t + 1);
         for (int j = lower_bound_of(n, workers, t); j < end; ++j) {
             Gradient a{};
             if (!logistic_deriv(labels[j], raw[j], a.g, a.h)) return false;
+            a.w = (weight != nullptr) ? weight[j] : 1.0f;
+            if (weight != nullptr) { a.g *= a.w; a.h *= a.w; }
             out[j] = a;
         }
         return true;
@@ -561,10 +637,16 @@ struct FlatForest {
         for (int b = 0; b < Width; ++b) {
             Marks m[4]{};
             const byte* col = cols[b];
-            for (int i = 0; i < n; ++i) ++m[i & 3].count[col[i]];
+            for (int i = 0; i < n; ++i) {
+                const auto bi = col[i];
+                ++m[i & 3].count[bi];
+                double rw = 1.0; if constexpr (requires { loss.weight[0]; }) { if (loss.weight != nullptr) rw = static_cast<double>(loss.weight[i]); } m[i & 3].w[bi] += rw;
+            }
             for (int j = 0; j < kMaxBins; ++j) {
                 fixed[static_cast<size_t>(a + b)].count[j] =
                     m[0].count[j] + m[1].count[j] + m[2].count[j] + m[3].count[j];
+                fixed[static_cast<size_t>(a + b)].w[j] =
+                    m[0].w[j] + m[1].w[j] + m[2].w[j] + m[3].w[j];
             }
         }
     }
@@ -585,12 +667,12 @@ struct FlatForest {
         const u32* row = block(direct.depth) + direct.pos;
         auto add = [&](int i, int bank) noexcept {
             const auto h = point[i];
-            const Duo v{static_cast<double>(h.g), static_cast<double>(h.h)};
+            const Duo v{static_cast<double>(h.g), static_cast<double>(h.h), static_cast<double>(h.w)};
             const u32 id = Parent ? row[i] : static_cast<u32>(i);
             for (int w = 0; w < Width; ++w) {
                 const auto p = col[w][id];
                 Duo& sum = red[w].bank[bank][p];
-                sum.g += v.g; sum.h += v.h;
+                sum.g += v.g; sum.h += v.h; sum.w += v.w;
                 if constexpr (Parent) ++used[w].bank[bank][p];
             }
         };
@@ -604,14 +686,17 @@ struct FlatForest {
                 const u32 cnt = Parent
                     ? (used[w].bank[0][j] + used[w].bank[1][j])
                     : fixed[static_cast<size_t>(act[static_cast<size_t>(a + w)])].count[j];
-                dst[j] = Bin{l.g + r.g, l.h + r.h, cnt};
+                const double bw = Parent
+                    ? (l.w + r.w)
+                    : fixed[static_cast<size_t>(act[static_cast<size_t>(a + w)])].w[j];
+                dst[j] = Bin{l.g + r.g, l.h + r.h, bw, cnt};
             }
         }
     }
 
     inline void consider(int t, int node, int feature) noexcept {
         const auto& u = slot[static_cast<size_t>(node)];
-        if (u.n < 2 * min_leaf) return;
+        if (u.n < 2 || u.w < 2.0 * static_cast<double>(min_leaf) - 1e-9) return;
         Split best = best_split_col(
             base(node) + static_cast<size_t>(feature) * kMaxBins,
             feature, static_cast<int>(bd.n_bins[static_cast<size_t>(feature)]),
@@ -632,8 +717,9 @@ struct FlatForest {
         sync_team();
         strips(t, workers, [&]<int K>(int a) { histogram<K, false>(a, slot[0]); });
         if (!t) {
-            slot[0].g = sum256<true>(base(0) + static_cast<size_t>(act[0]) * kMaxBins);
-            slot[0].h = sum256<false>(base(0) + static_cast<size_t>(act[0]) * kMaxBins);
+            slot[0].g = sum256<0>(base(0) + static_cast<size_t>(act[0]) * kMaxBins);
+            slot[0].h = sum256<1>(base(0) + static_cast<size_t>(act[0]) * kMaxBins);
+            slot[0].w = sum256<2>(base(0) + static_cast<size_t>(act[0]) * kMaxBins);
             slot[0].value = leaf_val(slot[0].g, slot[0].h, l2);
         }
         sync_team();
@@ -649,8 +735,8 @@ struct FlatForest {
         a.depth = b.depth = u.depth + 1;
         a.pos = u.pos; a.n = s.left;
         b.pos = a.pos + a.n; b.n = u.n - a.n;
-        a.g = s.g; a.h = s.h;
-        b.g = u.g - a.g; b.h = u.h - a.h;
+        a.g = s.g; a.h = s.h; a.w = s.left_w;
+        b.g = u.g - a.g; b.h = u.h - a.h; b.w = u.w - a.w;
         a.value = leaf_val(a.g, a.h, l2);
         b.value = leaf_val(b.g, b.h, l2);
     }
@@ -664,7 +750,7 @@ struct FlatForest {
         }
         const Split& s = u.split;
         if (s.gain <= 0.0) return;
-        if (s.col < 0 || s.col >= d || s.bin < 0 || s.bin >= 254 || s.left < min_leaf || u.n - s.left < min_leaf) {
+        if (s.col < 0 || s.col >= d || s.bin < 0 || s.bin >= 254 || s.left < 1 || u.n - s.left < 1 || s.left_w < static_cast<double>(min_leaf) - 1e-9 || u.w - s.left_w < static_cast<double>(min_leaf) - 1e-9) {
             failed(14); return;
         }
         if (u.depth == depth_lim - 1) return;
@@ -733,7 +819,7 @@ struct FlatForest {
         const auto& layer = levels[static_cast<size_t>(dp)];
         for (int i = 0; i < layer.size; ++i) {
             const int parent = layer.ids[i], l = 2 * parent + 1, r = l + 1;
-            if (slot[static_cast<size_t>(l)].n < 2 * min_leaf && slot[static_cast<size_t>(r)].n < 2 * min_leaf) continue;
+            if ((slot[static_cast<size_t>(l)].n < 2 || slot[static_cast<size_t>(l)].w < 2.0 * static_cast<double>(min_leaf) - 1e-9) && (slot[static_cast<size_t>(r)].n < 2 || slot[static_cast<size_t>(r)].w < 2.0 * static_cast<double>(min_leaf) - 1e-9)) continue;
             const bool is_left = slot[static_cast<size_t>(l)].n < slot[static_cast<size_t>(r)].n;
             const int direct = is_left ? l : r, subtract = is_left ? r : l;
             strips(t, workers, [&]<int K>(int first) {
@@ -812,8 +898,8 @@ struct FlatForest {
                     while (stack) close_node(heap[--stack]);
                 }
             } else {
-                if (a.n < 2 * min_leaf) close_node(l); else accept(l);
-                if (b.n < 2 * min_leaf) close_node(r); else accept(r);
+                if (a.n < 2 || a.w < 2.0 * static_cast<double>(min_leaf) - 1e-9) close_node(l); else accept(l);
+                if (b.n < 2 || b.w < 2.0 * static_cast<double>(min_leaf) - 1e-9) close_node(r); else accept(r);
             }
         }
         if (done != cut + 1) return -4;
@@ -841,12 +927,12 @@ struct FlatForest {
             const int end = u.pos + lower_bound_of(u.n, workers, t + 1);
             const int start = u.pos + lower_bound_of(u.n, workers, t);
             if (u.child < 0) {
-                for (int i = start; i < end; ++i) raw[ids[i]] += u.value;
+                for (int i = start; i < end; ++i) raw[ids[i] & 0x7fffffffu] += u.value;
             } else {
                 const byte* f = axis(u.split.col);
                 double vals[2] = {nodes[static_cast<size_t>(u.child)].value, nodes[static_cast<size_t>(u.child + 1)].value};
                 for (int i = start; i < end; ++i) {
-                    const u32 id = ids[i];
+                    const u32 id = ids[i] & 0x7fffffffu;
                     raw[id] += vals[goes_right(f[id], u.split)];
                 }
             }
@@ -949,10 +1035,14 @@ inline void validate_finite_labels(const float* y, int32_t n, const char* fn) {
 
 } // namespace hgb_detail
 
-inline double compute_logistic_baseline(const float* y, int32_t n) noexcept {
-    double s = 0.0;
-    for (int32_t i = 0; i < n; ++i) s += static_cast<double>(y[i]);
-    double p = s / std::max(1.0, static_cast<double>(n));
+inline double compute_logistic_baseline(const float* y, int32_t n, const float* weight = nullptr) noexcept {
+    double s = 0.0, sw = 0.0;
+    for (int32_t i = 0; i < n; ++i) {
+        const double w = (weight != nullptr) ? static_cast<double>(weight[i]) : 1.0;
+        s += w * static_cast<double>(y[i]);
+        sw += w;
+    }
+    double p = s / std::max(1e-15, sw);
     p = std::clamp(p, 1e-15, 1.0 - 1e-15);
     return std::log(p / (1.0 - p));
 }
@@ -965,19 +1055,20 @@ inline HgbModel fit_hgb_indexed_cpp(
     const int32_t* col_map, int32_t d_use,
     int max_iter, double lr, double l2_reg,
     int max_depth, int max_leaf_nodes, int min_samples_leaf,
-    uint64_t seed, int n_threads, const double* start = nullptr, double columns = 1.0
+    uint64_t seed, int n_threads, const double* start = nullptr, double columns = 1.0, const float* weight = nullptr
 ) {
     if (!(columns > 0.0 && columns <= 1.0)) throw std::invalid_argument("fit_hgb_indexed_cpp: columns must be in (0, 1]");
     if (n_fit < 2 || max_iter < 1 || !fit_idx) throw std::invalid_argument("Invalid HGB input dimensions");
     hgb_detail::validate_hgb_fit_params(X_base, d_base, X_dyn, d_dyn, col_map, d_use, true, lr, l2_reg, max_depth, max_leaf_nodes, min_samples_leaf, "fit_hgb_indexed_cpp");
     hgb_detail::validate_finite_labels(y_fit, n_fit, "fit_hgb_indexed_cpp");
-    const double b0 = start ? 0.0 : compute_logistic_baseline(y_fit, n_fit);
+    if (weight != nullptr && !std::all_of(weight, weight + n_fit, [](float w) { return std::isfinite(w) && w > 0.0f; })) throw std::invalid_argument("fit_hgb_indexed_cpp: weights must be finite and positive");
+    const double b0 = start ? 0.0 : compute_logistic_baseline(y_fit, n_fit, weight);
     HgbModel mdl;
     mdl.baseline = b0;
     mdl.tree_off.reserve(static_cast<size_t>(max_iter) + 1);
     mdl.tree_off.push_back(0);
-    auto bd = hgb_detail::bin_indexed_f32(X_base, d_base, X_dyn, d_dyn, fit_idx, n_fit, col_map, d_use, seed, n_threads);
-    hgb_detail::FlatForest forest(bd, col_map, hgb_detail::LogisticLoss{y_fit, n_fit}, b0, lr, l2_reg, max_depth, max_leaf_nodes, min_samples_leaf);
+    auto bd = hgb_detail::bin_indexed_f32(X_base, d_base, X_dyn, d_dyn, fit_idx, n_fit, col_map, d_use, seed, n_threads, weight);
+    hgb_detail::FlatForest forest(bd, col_map, hgb_detail::LogisticLoss{y_fit, n_fit, weight}, b0, lr, l2_reg, max_depth, max_leaf_nodes, min_samples_leaf);
     if (start) for (int32_t i = 0; i < n_fit; ++i) forest.raw[static_cast<size_t>(i)] = start[fit_idx[i]];
     forest.part = columns;
     forest.draw = seed;
