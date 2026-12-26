@@ -135,7 +135,7 @@ def test_multirun_run_protein_q_and_structureless_dia_null(tmp_path) -> None:
     lib_p.write_text("\n".join(rows) + "\n", encoding="utf-8")
     lib = library.load_tsv_library(lib_p, 3, 4, 2)
 
-    # 200-scan uniform random structureless DIA run -> must return 0/0/0 with hgb_cap_hit=False and run_protein_q column!
+    # 200-scan uniform random structureless DIA run -> must return 0/0/0 and a run_protein_q column!
     rng = np.random.default_rng(123)
     n_sp, n_pk = 200, 40
     offs = np.arange(n_sp + 1, dtype=np.int64) * n_pk

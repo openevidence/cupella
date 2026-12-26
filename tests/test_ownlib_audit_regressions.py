@@ -295,14 +295,12 @@ def test_fisher_direct_evidence_seed_is_scale_invariant_zero_cliff() -> None:
         chosen, sc, _, _ = engine._dia_group_cv_rescore_and_pick(
             x_base, np.zeros(n, dtype=np.float32), fnames, np.zeros(n, dtype=bool),
             x_base[:, 0].astype(np.float64), is_t, pair_id, np.arange(n, dtype=np.int64), np.zeros(n, dtype=np.int32),
-            np.zeros(n, dtype=np.int32), rt_apex, np.full(n, 4.0, dtype=np.float32),
-            irt, rt_feats, [(0.0, 60.0)], [rm0], [4.0], m, 2,
-            n_folds=3, n_iters=2, cv_group_id=gid, decoy_rank=dr, max_fit_neg=4000, more=m_scaled,
+            rt_apex, np.full(n, 4.0, dtype=np.float32), irt, rt_feats, (0.0, 60.0), rm0, 4.0, m, 2, n_folds=3, cv_group_id=gid, more=m_scaled,
         )
         if ref_sc is None:
             ref_sc = sc
         else:
-            # Note: more is also passed as an input feature to IRLS/HGB; IRLS standardizes columns, HGB thresholds invariant!
+            # `more` is also a column of the judge, whose steps and trees do not depend on the scale of a column.
             q_ref, _ = engine._fast_mk_qvalues(ref_sc, is_t[chosen], pair_id[chosen], m, n_pairs)
             q_cur, _ = engine._fast_mk_qvalues(sc, is_t[chosen], pair_id[chosen], m, n_pairs)
             n_ref = int((is_t[chosen] & (q_ref <= 0.01)).sum())
@@ -382,7 +380,6 @@ def test_dia_rescore_recovers_moderate_spiked_signal_without_dof_wall() -> None:
     is_target = decoy_rank == 0
     entity_key = np.arange(n_rows, dtype=np.int64)
     peak_rank = np.zeros(n_rows, dtype=np.int32)
-    run_idx = np.zeros(n_rows, dtype=np.int32)
     rt_apex = rng.uniform(5.0, 55.0, size=n_rows)
     fwhm_scans = np.full(n_rows, 5.0, dtype=np.float64)
     is_staggered = np.zeros(n_rows, dtype=bool)
@@ -397,11 +394,9 @@ def test_dia_rescore_recovers_moderate_spiked_signal_without_dof_wall() -> None:
     rt_mod = _fit_dia_rt_model(np.array([]), np.array([]), 0.0, 60.0)
     chosen, rescored, _, rdiag = _dia_group_cv_rescore_and_pick(
         X_base, np.zeros(n_rows, dtype=np.float64), feat_names, is_staggered, base_score,
-        is_target, pair_id, entity_key, peak_rank, run_idx, rt_apex, fwhm_scans,
+        is_target, pair_id, entity_key, peak_rank, rt_apex, fwhm_scans,
         np.linspace(0.0, 60.0, n_pairs), np.zeros((n_pairs, 1), dtype=np.float64),
-        [(0.0, 60.0)], [rt_mod], [5.0], m, 2, n_folds=4, cv_group_id=cv_gid,
-        decoy_rank=decoy_rank, run_fp_hashes=np.asarray([123456789], dtype=np.uint64),
-        contiguous_entities=True,
+        (0.0, 60.0), rt_mod, 5.0, m, 2, n_folds=4, cv_group_id=cv_gid, contiguous_entities=True,
     )
     assert rdiag["used_rescoring"] is True
     q_res, _ = _fast_collapse_and_fdr(rescored, is_target[chosen], pair_id[chosen], entity_key[chosen], m, n_rows, n_pairs)

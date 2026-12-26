@@ -600,9 +600,7 @@ def test_mixed_fold_anchor_counts_share_one_log_bayes_factor_scale() -> None:
         chosen, sc, _, _ = engine._dia_group_cv_rescore_and_pick(
             x_base, np.zeros(n, dtype=np.float32), fnames, np.zeros(n, dtype=bool),
             x_base[:, 0].astype(np.float64), is_t, pair_id, np.arange(n, dtype=np.int64), np.zeros(n, dtype=np.int32),
-            np.zeros(n, dtype=np.int32), rt_apex, np.full(n, 4.0, dtype=np.float32),
-            irt, rt_feats, [(0.0, 60.0)], [rm0], [4.0], m, 3,
-            n_folds=3, n_iters=3, cv_group_id=gid, decoy_rank=dr, max_fit_neg=4000,
+            rt_apex, np.full(n, 4.0, dtype=np.float32), irt, rt_feats, (0.0, 60.0), rm0, 4.0, m, 3, n_folds=3, cv_group_id=gid,
         )
         q, win = engine._fast_mk_qvalues(sc, is_t[chosen], pair_id[chosen], m, n_pairs)
         ok = win & is_t[chosen] & (q <= 0.01)
@@ -643,9 +641,7 @@ def test_direct_evidence_seeds_rescoring_when_raw_rank_score_has_few_anchors() -
     _, _, _, diag_no = engine._dia_group_cv_rescore_and_pick(
         x_base, np.zeros(n, dtype=np.float32), fnames, np.zeros(n, dtype=bool),
         x_base[:, 0].astype(np.float64), is_t, pair_id, np.arange(n, dtype=np.int64), np.zeros(n, dtype=np.int32),
-        np.zeros(n, dtype=np.int32), rt_apex, np.full(n, 4.0, dtype=np.float32),
-        irt, rt_feats, [(0.0, 60.0)], [rm0], [4.0], m, 3,
-        n_folds=3, n_iters=3, cv_group_id=gid, decoy_rank=dr, more=None,
+        rt_apex, np.full(n, 4.0, dtype=np.float32), irt, rt_feats, (0.0, 60.0), rm0, 4.0, m, 3, n_folds=3, cv_group_id=gid, more=None,
     )
     assert not diag_no["used_rescoring"]
 
@@ -653,9 +649,7 @@ def test_direct_evidence_seeds_rescoring_when_raw_rank_score_has_few_anchors() -
     chosen, sc, _, diag_yes = engine._dia_group_cv_rescore_and_pick(
         x_base, np.zeros(n, dtype=np.float32), fnames, np.zeros(n, dtype=bool),
         x_base[:, 0].astype(np.float64), is_t, pair_id, np.arange(n, dtype=np.int64), np.zeros(n, dtype=np.int32),
-        np.zeros(n, dtype=np.int32), rt_apex, np.full(n, 4.0, dtype=np.float32),
-        irt, rt_feats, [(0.0, 60.0)], [rm0], [4.0], m, 3,
-        n_folds=3, n_iters=3, cv_group_id=gid, decoy_rank=dr, more=more_sig,
+        rt_apex, np.full(n, 4.0, dtype=np.float32), irt, rt_feats, (0.0, 60.0), rm0, 4.0, m, 3, n_folds=3, cv_group_id=gid, more=more_sig,
     )
     assert diag_yes["used_rescoring"]
     q, win = engine._fast_mk_qvalues(sc, is_t[chosen], pair_id[chosen], m, n_pairs)
@@ -669,9 +663,7 @@ def test_direct_evidence_seeds_rescoring_when_raw_rank_score_has_few_anchors() -
     ch_n, sc_n, _, _ = engine._dia_group_cv_rescore_and_pick(
         x_null, np.zeros(n, dtype=np.float32), fnames, np.zeros(n, dtype=bool),
         x_null[:, 0].astype(np.float64), is_t, pair_id, np.arange(n, dtype=np.int64), np.zeros(n, dtype=np.int32),
-        np.zeros(n, dtype=np.int32), rt_apex, np.full(n, 4.0, dtype=np.float32),
-        irt, rt_feats, [(0.0, 60.0)], [rm0], [4.0], m, 3,
-        n_folds=3, n_iters=3, cv_group_id=gid, decoy_rank=dr, more=more_null,
+        rt_apex, np.full(n, 4.0, dtype=np.float32), irt, rt_feats, (0.0, 60.0), rm0, 4.0, m, 3, n_folds=3, cv_group_id=gid, more=more_null,
     )
     qn, wn = engine._fast_mk_qvalues(sc_n, is_t[ch_n], pair_id[ch_n], m, n_pairs)
     assert int((wn & is_t[ch_n] & (qn <= 0.01)).sum()) == 0

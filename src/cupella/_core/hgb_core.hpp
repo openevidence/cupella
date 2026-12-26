@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -478,6 +479,19 @@ struct FlatForest {
     std::array<Level, kMaxDepthHard> levels{};
     int stack = 0, done = 0, cut = 0, todo = 0;
     std::atomic<int> error{0};
+    std::vector<int> act;               // columns the current tree may split on, drawn anew for every tree
+    double part = 1.0;                  // and their share of all
+    u64 draw = 0;
+
+    inline void draw_columns() {
+        const int k = std::clamp(static_cast<int>(std::ceil(part * d)), 1, d);
+        if (k == d) return;
+        act.resize(static_cast<size_t>(d));
+        std::iota(act.begin(), act.end(), 0);
+        for (int j = 0; j < k; ++j) std::swap(act[static_cast<size_t>(j)], act[static_cast<size_t>(j) + splitmix64_hgb(draw) % static_cast<u64>(d - j)]);
+        act.resize(static_cast<size_t>(k));
+        std::sort(act.begin(), act.end());
+    }
 
     FlatForest(
         const BinnedData& b, const int32_t* cmap, const Loss& objective,
@@ -491,7 +505,9 @@ struct FlatForest {
           root(static_cast<size_t>(b.n)), ordered(static_cast<size_t>(b.n)),
           fixed(static_cast<size_t>(b.d)),
           order(static_cast<size_t>(b.n)), buffer(static_cast<size_t>(b.n)),
-          hist_all(static_cast<size_t>(n_internal) * static_cast<size_t>(kMaxBins) * static_cast<size_t>(b.d)) {}
+          hist_all(static_cast<size_t>(n_internal) * static_cast<size_t>(kMaxBins) * static_cast<size_t>(b.d)), act(static_cast<size_t>(b.d)) {
+        std::iota(act.begin(), act.end(), 0);
+    }
 
     inline const byte* axis(int col) const noexcept { return bd.x_col.data() + static_cast<size_t>(col) * static_cast<size_t>(n); }
     inline Bin* base(int slot_id) noexcept { return hist_all.data() + static_cast<size_t>(slot_id) * static_cast<size_t>(d) * kMaxBins; }
@@ -530,8 +546,9 @@ struct FlatForest {
 
     template <class F>
     inline void strips(int t, int workers, const F& fn) noexcept {
-        int col = lower_bound_of(d, workers, t);
-        const int hi = lower_bound_of(d, workers, t + 1);
+        const int wide = static_cast<int>(act.size());
+        int col = lower_bound_of(wide, workers, t);
+        const int hi = lower_bound_of(wide, workers, t + 1);
         while (hi - col > 4 || hi - col == 3) { fn.template operator()<3>(col); col += 3; }
         while (hi - col >= 2) { fn.template operator()<2>(col); col += 2; }
         if (hi != col) fn.template operator()<1>(col);
@@ -561,7 +578,7 @@ struct FlatForest {
     template <int Width, bool Parent>
     inline void histogram(int a, const Node& direct) noexcept {
         const byte* col[Width]{};
-        for (int c = 0; c < Width; ++c) col[c] = axis(a + c);
+        for (int c = 0; c < Width; ++c) col[c] = axis(act[static_cast<size_t>(a + c)]);
         Sums red[Width]{};
         Occupied used[Parent ? Width : 1]{};
         const Gradient* point = (Parent ? ordered.data() : root.data()) + direct.pos;
@@ -581,12 +598,12 @@ struct FlatForest {
         for (; i < direct.n - direct.n % 4; i += 4) { add(i, 0); add(i + 1, 1); add(i + 2, 0); add(i + 3, 1); }
         for (; i < direct.n; ++i) add(i, 0);
         for (int w = 0; w < Width; ++w) {
-            Bin* dst = base(direct.table) + static_cast<size_t>(a + w) * kMaxBins;
+            Bin* dst = base(direct.table) + static_cast<size_t>(act[static_cast<size_t>(a + w)]) * kMaxBins;
             for (int j = 0; j < kMaxBins; ++j) {
                 const Duo l = red[w].bank[0][j], r = red[w].bank[1][j];
                 const u32 cnt = Parent
                     ? (used[w].bank[0][j] + used[w].bank[1][j])
-                    : fixed[static_cast<size_t>(a + w)].count[j];
+                    : fixed[static_cast<size_t>(act[static_cast<size_t>(a + w)])].count[j];
                 dst[j] = Bin{l.g + r.g, l.h + r.h, cnt};
             }
         }
@@ -609,19 +626,20 @@ struct FlatForest {
             slot[0] = Node{};
             slot[0].n = n;
             for (int d_i = 0; d_i < depth_lim - 1; ++d_i) levels[static_cast<size_t>(d_i)].size = 0;
+            draw_columns();
         }
         for (int k = 0; k < n_internal; ++k) lanes[static_cast<size_t>(t)].best[static_cast<size_t>(k)] = Split{};
         sync_team();
         strips(t, workers, [&]<int K>(int a) { histogram<K, false>(a, slot[0]); });
         if (!t) {
-            slot[0].g = sum256<true>(base(0));
-            slot[0].h = sum256<false>(base(0));
+            slot[0].g = sum256<true>(base(0) + static_cast<size_t>(act[0]) * kMaxBins);
+            slot[0].h = sum256<false>(base(0) + static_cast<size_t>(act[0]) * kMaxBins);
             slot[0].value = leaf_val(slot[0].g, slot[0].h, l2);
         }
         sync_team();
         if (slot[0].h >= kMinHess) {
-            int last = lower_bound_of(d, workers, t + 1);
-            for (int col = lower_bound_of(d, workers, t); col < last; ++col) consider(t, 0, col);
+            const int wide = static_cast<int>(act.size()), last = lower_bound_of(wide, workers, t + 1);
+            for (int col = lower_bound_of(wide, workers, t); col < last; ++col) consider(t, 0, act[static_cast<size_t>(col)]);
         }
     }
 
@@ -720,12 +738,15 @@ struct FlatForest {
             const int direct = is_left ? l : r, subtract = is_left ? r : l;
             strips(t, workers, [&]<int K>(int first) {
                 histogram<K, true>(first, slot[static_cast<size_t>(direct)]);
-                const auto begin = static_cast<size_t>(first) * kMaxBins;
-                const Bin* a = base(parent) + begin;
-                const Bin* b = base(direct) + begin;
-                Bin* dst = base(subtract) + begin;
-                for (int j = 0; j < K * kMaxBins; ++j) { dst[j] = a[j]; dst[j].remove(b[j]); }
-                for (int j = 0; j < K; ++j) { consider(t, l, first + j); consider(t, r, first + j); }
+                for (int w = 0; w < K; ++w) {
+                    const int c = act[static_cast<size_t>(first + w)];
+                    const auto begin = static_cast<size_t>(c) * kMaxBins;
+                    const Bin* a = base(parent) + begin;
+                    const Bin* b = base(direct) + begin;
+                    Bin* dst = base(subtract) + begin;
+                    for (int j = 0; j < kMaxBins; ++j) { dst[j] = a[j]; dst[j].remove(b[j]); }
+                    consider(t, l, c); consider(t, r, c);
+                }
             });
         }
     }
@@ -944,8 +965,9 @@ inline HgbModel fit_hgb_indexed_cpp(
     const int32_t* col_map, int32_t d_use,
     int max_iter, double lr, double l2_reg,
     int max_depth, int max_leaf_nodes, int min_samples_leaf,
-    uint64_t seed, int n_threads, const double* start = nullptr
+    uint64_t seed, int n_threads, const double* start = nullptr, double columns = 1.0
 ) {
+    if (!(columns > 0.0 && columns <= 1.0)) throw std::invalid_argument("fit_hgb_indexed_cpp: columns must be in (0, 1]");
     if (n_fit < 2 || max_iter < 1 || !fit_idx) throw std::invalid_argument("Invalid HGB input dimensions");
     hgb_detail::validate_hgb_fit_params(X_base, d_base, X_dyn, d_dyn, col_map, d_use, true, lr, l2_reg, max_depth, max_leaf_nodes, min_samples_leaf, "fit_hgb_indexed_cpp");
     hgb_detail::validate_finite_labels(y_fit, n_fit, "fit_hgb_indexed_cpp");
@@ -957,6 +979,8 @@ inline HgbModel fit_hgb_indexed_cpp(
     auto bd = hgb_detail::bin_indexed_f32(X_base, d_base, X_dyn, d_dyn, fit_idx, n_fit, col_map, d_use, seed, n_threads);
     hgb_detail::FlatForest forest(bd, col_map, hgb_detail::LogisticLoss{y_fit, n_fit}, b0, lr, l2_reg, max_depth, max_leaf_nodes, min_samples_leaf);
     if (start) for (int32_t i = 0; i < n_fit; ++i) forest.raw[static_cast<size_t>(i)] = start[fit_idx[i]];
+    forest.part = columns;
+    forest.draw = seed;
     int rc = forest.grow_trees(max_iter, true, n_threads, mdl);
     if (rc != 0) throw std::runtime_error("fit_hgb_indexed_cpp failed with rc=" + std::to_string(rc));
     return mdl;

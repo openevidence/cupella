@@ -91,7 +91,7 @@ def test_pre_tol_null_and_degenerate_inputs_safe() -> None:
     assert math.isfinite(cal.pre_tol_ppm) and cal.pre_tol_ppm > 0.0
 
 
-def test_dia_hgb_early_stopping_adaptive_and_thread_deterministic() -> None:
+def test_dia_rescoring_settles_and_does_not_depend_on_threads() -> None:
     from cupella.engine import _DiaRTModel, _dia_group_cv_rescore_and_pick
 
     rng = np.random.default_rng(2026)
@@ -114,7 +114,6 @@ def test_dia_hgb_early_stopping_adaptive_and_thread_deterministic() -> None:
     is_stag = np.zeros(n_rows, dtype=bool)
     entity_key = np.arange(n_rows, dtype=np.int64)
     peak_rank = np.zeros(n_rows, dtype=np.int32)
-    run_idx = np.zeros(n_rows, dtype=np.int32)
     pair_irt = np.linspace(0.0, 100.0, n_pairs, dtype=np.float64)
     rt_apex = (pair_irt[pair_id] + rng.normal(0.0, 1.5, size=n_rows)).astype(np.float64)
     fwhm = np.full(n_rows, 5.0, dtype=np.float64)
@@ -124,22 +123,17 @@ def test_dia_hgb_early_stopping_adaptive_and_thread_deterministic() -> None:
 
     ch1, sc1, rz1, diag1 = _dia_group_cv_rescore_and_pick(
         X_base, delta_rank, feat_names, is_stag, base_score, is_target, pair_id, entity_key,
-        peak_rank, run_idx, rt_apex, fwhm, pair_irt, pair_rt_feats, [(0.0, 100.0)], [rt_mod],
-        [5.0], m, n_threads=1, n_folds=3, n_iters=2, cv_group_id=cv_gid, decoy_rank=decoy_rank,
-        contiguous_entities=True,
+        peak_rank, rt_apex, fwhm, pair_irt, pair_rt_feats, (0.0, 100.0), rt_mod,
+        5.0, m, n_threads=1, n_folds=3, cv_group_id=cv_gid, contiguous_entities=True,
     )
     ch4, sc4, rz4, diag4 = _dia_group_cv_rescore_and_pick(
         X_base, delta_rank, feat_names, is_stag, base_score, is_target, pair_id, entity_key,
-        peak_rank, run_idx, rt_apex, fwhm, pair_irt, pair_rt_feats, [(0.0, 100.0)], [rt_mod],
-        [5.0], m, n_threads=4, n_folds=3, n_iters=2, cv_group_id=cv_gid, decoy_rank=decoy_rank,
-        contiguous_entities=True,
+        peak_rank, rt_apex, fwhm, pair_irt, pair_rt_feats, (0.0, 100.0), rt_mod,
+        5.0, m, n_threads=4, n_folds=3, cv_group_id=cv_gid, contiguous_entities=True,
     )
-    assert diag1["used_rescoring"] and diag1.get("nonlinear_backend") == "hgb+irls"
-    iters1 = diag1.get("hgb_selected_iters", [])
-    assert len(iters1) == 3
-    assert all(50 <= it <= 600 and it % 50 == 0 for it in iters1)
-    assert diag4.get("hgb_selected_iters") == iters1
+    assert diag1["used_rescoring"] and diag1["converged"] and len(diag1["rounds"]) == 3
+    assert diag4 == diag1
     assert np.array_equal(ch1, ch4)
-    assert np.allclose(sc1, sc4, atol=1e-12, rtol=0.0)
-    assert np.allclose(rz1, rz4, atol=1e-12, rtol=0.0)
+    assert np.array_equal(sc1, sc4)
+    assert np.array_equal(rz1, rz4)
 

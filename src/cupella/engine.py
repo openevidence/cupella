@@ -45,6 +45,7 @@ from .fdr import (
     sequence_cv_group_ids,
     spectrum_level_mk_qvalues as _spectrum_level_mk_qvalues,
 )
+from .evidence import Judge
 from .prior import MatchOdds, SearchSpace
 from .mixture import (
     AGREEMENT_COLUMNS,
@@ -306,43 +307,6 @@ def _run_content_fingerprint(run: Any, meta: dict[str, Any]) -> tuple[tuple[Any,
     fp: tuple[Any, ...] = (n_spec, n_peaks, n_ms1, n_ms2, sum_rt, sum_pmz, sum_isol, tuple(sample_stats))
     h64 = int.from_bytes(hashlib.blake2b(repr(fp).encode("utf-8"), digest_size=8).digest(), "little")
     return fp, h64
-
-
-def _splitmix64_u64(x: np.ndarray) -> np.ndarray:
-    """Vectorized 64-bit SplitMix64 mixing function (exact wrap-around unsigned arithmetic)."""
-    with np.errstate(over="ignore"):
-        z = x.astype(np.uint64, copy=False) + np.uint64(0x9E3779B97F4A7C15)
-        z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
-        z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
-        return z ^ (z >> np.uint64(31))
-
-
-def _hash_subsample(
-    indices: np.ndarray,
-    pair_id: np.ndarray,
-    decoy_rank: np.ndarray,
-    run_idx: np.ndarray,
-    run_fp_hashes: np.ndarray,
-    cap: int,
-    salt: int,
-) -> np.ndarray:
-    """Deterministic, order-independent SplitMix64-hashed thinning keyed on (pair_id, decoy_rank, run_fp)."""
-    n = indices.size
-    if n <= cap:
-        return indices
-    with np.errstate(over="ignore"):
-        key = (
-            pair_id[indices].astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)
-            ^ (decoy_rank[indices].astype(np.uint64) * np.uint64(0xBF58476D1CE4E5B9))
-            ^ run_fp_hashes[run_idx[indices]]
-            ^ np.uint64(salt)
-        )
-    h = _splitmix64_u64(key)
-    thr = np.uint64(min((1 << 64) - 1, int((float(cap) / float(n)) * float(1 << 64))))
-    sel = indices[h < thr]
-    if sel.size < min(128, cap):
-        return indices[np.sort(np.argsort(h, kind="mergesort")[:cap])]
-    return sel
 
 
 def _dia_isomer_groups(library: SpectralLibrary) -> np.ndarray:
@@ -1734,7 +1698,6 @@ def _search_dda_pipeline(
         "nan_count": nan_cnt,
         "inf_count": int(np.isinf(psms["score"].to_numpy()).sum() + np.isinf(psms["spectrum_q"].to_numpy()).sum()),
         "cap_hit": not bool(res_diag.get("converged", True)),
-        "hgb_cap_hit": bool(res_diag.get("hgb_cap_hit", False)),
         "fdr_target": float(fdr),
         "flr_target": float(flr),
     }
@@ -2399,6 +2362,9 @@ def _fast_pass1_oof_anchors(
     return anch_o if int(anch_o.sum()) > int(anch.sum()) else anch
 
 
+_MOST_TURNS = 10            # rounds in which the right peaks are learned; they settle in three to six
+
+
 def _dia_group_cv_rescore_and_pick(
     X_base: np.ndarray,
     delta_rank_peak: np.ndarray,
@@ -2409,29 +2375,28 @@ def _dia_group_cv_rescore_and_pick(
     pair_id: np.ndarray,
     entity_key: np.ndarray,
     peak_rank: np.ndarray,
-    run_idx: np.ndarray,
     rt_apex: np.ndarray,
     fwhm_scans: np.ndarray,
     pair_irt: np.ndarray,
     pair_rt_feats: np.ndarray | ext.DiaRtRows,
-    rt_bounds: list[tuple[float, float]],
-    init_rt_mods: list[_DiaRTModel],
-    init_fwhm_med: list[float],
+    rt_bounds: tuple[float, ...],
+    rt_model: _DiaRTModel,
+    usual_fwhm: float,
     n_decoys_per_target: int,
     n_threads: int,
     n_folds: int = 3,
-    n_iters: int = 3,
     cv_group_id: np.ndarray | None = None,
     rt_key: np.ndarray | None = None,
-    decoy_rank: np.ndarray | None = None,
-    run_fp_hashes: np.ndarray | None = None,
     contiguous_entities: bool = False,
-    max_fit_neg: int = 0,
     alt_base_score: np.ndarray | None = None,
     alt_delta_rank_peak: np.ndarray | None = None,
     more: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
-    """Leak-free iterative group-CV deterministic C++ Newton-IRLS rescoring with peak re-picking & OOF RT refit."""
+    """The best peak of every precursor of a run by a judge that never saw its peptide family, with its score and its time error.
+
+    In every fold the right peaks of the other folds are learned in rounds: a judge taught by one half of the families names the
+    right peaks of the other half, until their number stops growing. Elution times and peak widths follow the right peaks.
+    `rt_bounds`: first and last minute, and the best accuracy that a time can have."""
     n_rows, d_base = X_base.shape
     d_own = 6 if alt_delta_rank_peak is not None else 5
     d_dyn = d_own + (0 if more is None else more.shape[1])
@@ -2442,26 +2407,18 @@ def _dia_group_cv_rescore_and_pick(
         "used_rescoring": False,
         "rescorer_backend": "base",
         "converged": True,
-        "hgb_cap_hit": False,
-        "selected_lambdas": [],
-        "n_iters": int(n_iters),
+        "rounds": [],
         "fold_pos_counts": [],
         "oof_rt_sigma_min": [],
     }
-    all_idx = np.arange(n_rows, dtype=np.int32)
     rt_idx_src = pair_id if rt_key is None else rt_key
 
     def _fallback() -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
-        diag["used_rescoring"] = False
-        diag["rescorer_backend"] = "base"
-        b_idx = _best_peak_indices(all_idx, base_score, peak_rank, entity_key, contiguous=contiguous_entities)
+        b_idx = _best_peak_indices(np.arange(n_rows, dtype=np.int32), base_score, peak_rank, entity_key, contiguous=contiguous_entities)
         rt_z = np.zeros(b_idx.size, dtype=np.float64)
-        for ri, rm in enumerate(init_rt_mods):
-            if rm.valid:
-                m_r = (run_idx[b_idx] == ri) if len(init_rt_mods) > 1 else slice(None)
-                pp = rt_idx_src[b_idx[m_r]]
-                if pp.size > 0:
-                    rt_z[m_r] = np.abs(rt_apex[b_idx[m_r]] - rm.predict_pairs(pair_irt[pp], pair_rt_feats, indices=pp)) / rm.sigma_rt
+        if rt_model.valid and b_idx.size > 0:
+            pp = rt_idx_src[b_idx]
+            rt_z = np.abs(rt_apex[b_idx] - rt_model.predict_pairs(pair_irt[pp], pair_rt_feats, indices=pp)) / rt_model.sigma_rt
         return b_idx, base_score[b_idx].astype(np.float64), rt_z, diag
 
     if n_rows < 50 or d_base == 0:
@@ -2482,429 +2439,166 @@ def _dia_group_cv_rescore_and_pick(
     if ns_orig is None:
         ns_rows_all = np.empty(0, dtype=np.int32)
 
-    gid_src = pair_id if cv_group_id is None else cv_group_id
+    gid_src = (pair_id if cv_group_id is None else cv_group_id).astype(np.uint64)
     with np.errstate(over="ignore"):
-        h = (gid_src.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(32)
-    folds = (h % np.uint64(n_folds)).astype(np.int32)
-    del h
-    lam_grid = (500.0, 100.0, 20.0, 5.0, 1.0)
-    n_runs = len(rt_bounds)
-    dr_src = (~is_target).astype(np.int32) if decoy_rank is None else decoy_rank
-    fp_src = np.arange(max(1, n_runs), dtype=np.uint64) if run_fp_hashes is None else run_fp_hashes
-    # Pre-list unique active RT keys via dense boolean mask (avoids O(N log N) np.unique on 10M+ peaks)
+        folds = (((gid_src * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(32)) % np.uint64(n_folds)).astype(np.int32)
     n_pairs_dense = int(pair_id.max()) + 1
-    n_rt_keys = int(pair_irt.size)
+    # Pre-list unique active RT keys via dense boolean mask (avoids O(N log N) np.unique on 10M+ peaks)
     rt_idx_i64 = np.ascontiguousarray(rt_idx_src, dtype=np.int64)
     rt_apex_f64 = np.ascontiguousarray(rt_apex, dtype=np.float64)
     fwhm_f64 = np.ascontiguousarray(fwhm_scans, dtype=np.float64)
-    seen_rt = np.zeros(n_rt_keys, dtype=bool)
+    seen_rt = np.zeros(int(pair_irt.size), dtype=bool)
     seen_rt[rt_idx_i64] = True
     obs_pairs = np.flatnonzero(seen_rt)
     del seen_rt
     obs_p_irt = pair_irt[obs_pairs]
-    pred_full_buf = np.zeros(n_rt_keys, dtype=np.float64)
+    predicted = np.zeros(int(pair_irt.size), dtype=np.float64)
+    rt_z = np.zeros(n_rows, dtype=np.float64)
+    score = np.zeros(n_rows, dtype=np.float64)
+    parts: list[np.ndarray] = []
 
-    def _fill_dyn(
-        rt_mods: list[_DiaRTModel],
-        fwhm_meds: list[float],
-        target_idx: np.ndarray | None = None,
-        rt_z_buf: np.ndarray | None = None,
-        repredict: bool = True,
-    ) -> np.ndarray | None:
-        if n_runs == 1:
-            rm = rt_mods[0]
-            if repredict and rm.valid:
-                pred_full_buf[obs_pairs] = rm.predict_pairs(obs_p_irt, pair_rt_feats, n_threads=n_threads, indices=obs_pairs)
-            idx_u = all_idx if target_idx is None else target_idx
+    def judge_fold(f: int) -> bool:
+        val_idx = np.flatnonzero(folds == f).astype(np.int32)
+        tr_idx = np.flatnonzero(folds != f).astype(np.int32)
+        if val_idx.size == 0:
+            return True
+        tr_best = _best_peak_indices(tr_idx, base_score, peak_rank, entity_key, contiguous=contiguous_entities)
+        if int(is_target[tr_best].sum()) < 25 or int((~is_target[tr_best]).sum()) < 25:
+            return False
+        def _union_ent(_pri: np.ndarray, _sec: np.ndarray) -> np.ndarray:
+            if _pri.size == 0:
+                return _sec
+            if _sec.size == 0:
+                return _pri
+            return np.concatenate((_pri, _sec[~np.isin(entity_key[_sec], entity_key[_pri])]))
+
+        pos_idx = tr_best[_mk_eb_positives(
+            base_score[tr_best], is_target[tr_best], pair_id[tr_best], n_decoys_per_target, n_pairs_dense
+        )]
+        if alt_base_score is not None:
+            tr_best_a = _best_peak_indices(tr_idx, alt_base_score, peak_rank, entity_key, contiguous=contiguous_entities)
+            pos_a = tr_best_a[_mk_eb_positives(
+                alt_base_score[tr_best_a], is_target[tr_best_a], pair_id[tr_best_a], n_decoys_per_target, n_pairs_dense
+            )]
+            if pos_a.size > pos_idx.size:
+                pos_idx = _union_ent(pos_a, pos_idx)
+                tr_best = tr_best_a
+            else:
+                pos_idx = _union_ent(pos_idx, pos_a)
+            del pos_a, tr_best_a
+        if more is not None and more.shape[1] >= 1:
+            # Exact zero-constant Fisher independent decoy-tail combination: -ln(p_base) - ln(p_direct).
+            # 100% invariant to any monotone / positive rescaling (0.5x, 1x, 2x, 100x) of either score channel,
+            # and assigns -ln(1) == 0 to unobserved Stage-1 precursors tied at the minimum floor.
+            _dm_tr = ~is_target[tr_best]
+            _nd_tr = int(_dm_tr.sum())
+            if _nd_tr >= 4:
+                _bs_t = base_score[tr_best]
+                _de_t = more[tr_best, 0].astype(np.float64)
+                _bs_ds = np.sort(-_bs_t[_dm_tr])
+                _p1 = (1.0 + np.searchsorted(_bs_ds, -_bs_t, side="right")) / float(1 + _nd_tr)
+                _de_floor = float(np.min(_de_t))
+                _de_obs_d = _de_t[_dm_tr & (_de_t > _de_floor)]
+                if _de_obs_d.size >= 4:
+                    _de_ds = np.sort(-_de_obs_d)
+                    _p2 = np.where(
+                        _de_t > _de_floor,
+                        (1.0 + np.searchsorted(_de_ds, -_de_t, side="right")) / float(1 + _de_obs_d.size),
+                        1.0,
+                    )
+                else:
+                    _p2 = np.ones_like(_p1)
+                _fisher_de = -np.log(_p1) - np.log(_p2)
+            else:
+                _fisher_de = more[tr_best, 0].astype(np.float64)
+            pos_de = tr_best[_mk_eb_positives(
+                _fisher_de, is_target[tr_best], pair_id[tr_best], n_decoys_per_target, n_pairs_dense
+            )]
+            pos_idx = _union_ent(pos_idx, pos_de)
+
+        if pos_idx.size == 0:
+            return False
+
+        if ns_orig is not None:
+            tr_st = tr_best[is_staggered[tr_best]]
+            if tr_st.size > 0:
+                st_sub = _uniform_subsample(tr_st, 80000)
+                stag_med = np.median(X_f32[st_sub[:, None], stag_col_idx[None, :]], axis=0).astype(np.float32)
+                X_f32[ns_rows_all[:, None], stag_col_idx[None, :]] = stag_med
+            else:
+                X_f32[ns_rows_all[:, None], stag_col_idx[None, :]] = ns_orig
+
+        keep_base = _hgb_unique_base_cols(X_f32)
+        columns = np.concatenate((np.arange(d_base) if keep_base is None else keep_base, np.arange(d_base, d_base + d_dyn))).astype(np.int32)
+        times, fwhm = rt_model, usual_fwhm
+
+        def compare_times(rows: np.ndarray, z: np.ndarray | None = None) -> None:
             ext.fill_dia_dyn_1run(
-                idx_u, rt_apex_f64, fwhm_f64, rt_idx_i64, pred_full_buf,
-                float(rm.sigma_rt), bool(rm.valid), 1.0 / max(1.0, fwhm_meds[0]),
-                X_dyn, rt_z_buf, int(n_threads),
+                rows, rt_apex_f64, fwhm_f64, rt_idx_i64, predicted, float(times.sigma_rt), bool(times.valid), 1.0 / max(1.0, fwhm), X_dyn, z, int(n_threads),
             )
-            return rt_z_buf
-        rt_z = np.zeros(n_rows, dtype=np.float64) if rt_z_buf is None else rt_z_buf
-        for ri in range(n_runs):
-            m_r = run_idx == ri
-            rm = rt_mods[ri]
-            if rm.valid:
-                pred_full_buf[obs_pairs] = rm.predict_pairs(obs_p_irt, pair_rt_feats, indices=obs_pairs)
-                rt_z[m_r] = np.abs(rt_apex_f64[m_r] - pred_full_buf[rt_idx_i64[m_r]]) / rm.sigma_rt
-            mf = max(1.0, fwhm_meds[ri])
-            lr = np.log(np.maximum(0.5, fwhm_f64[m_r]) / mf)
-            X_dyn[m_r, 0] = (rt_z[m_r] / (1.0 + rt_z[m_r])).astype(np.float32)
-            X_dyn[m_r, 1] = np.log1p(rt_z[m_r]).astype(np.float32)
-            X_dyn[m_r, 2] = np.abs(lr).astype(np.float32)
-            X_dyn[m_r, 3] = lr.astype(np.float32)
-        return rt_z
 
-    chosen_parts: list[np.ndarray] = []
-    score_parts: list[np.ndarray] = []
-    rtz_parts: list[np.ndarray] = []
-    all_conv = True
+        def learn_times(right: np.ndarray) -> None:
+            """Elution times and the usual peak width from the right peaks, and what they say about the peaks of the training folds."""
+            nonlocal times, fwhm
+            if right.size >= 30:
+                pp = rt_idx_src[right]
+                fit = _fit_dia_rt_model(pair_irt[pp], rt_apex[right], *rt_bounds[:2], pair_rt_feats[pp], *rt_bounds[2:])
+                times = fit if fit.valid else times
+                fwhm = max(1.0, float(np.median(fwhm_scans[right])))
+            if times.valid:
+                predicted[obs_pairs] = times.predict_pairs(obs_p_irt, pair_rt_feats, n_threads=n_threads, indices=obs_pairs)
+            compare_times(tr_idx)
+
+        with np.errstate(over="ignore"):
+            half = (((gid_src[tr_idx] * np.uint64(0x9E3779B97F4A7C15 ^ (0x517CC1B727220A95 + f))) >> np.uint64(33)) & np.uint64(1)).astype(np.uint8)
+        side = np.zeros(n_rows, dtype=np.uint8)
+        side[tr_idx] = half
+        judges: list[Judge | None] = [None, None]
+        judged = np.empty(tr_idx.size, dtype=np.float64)
+        settled = False
+        for turn in range(1, _MOST_TURNS + 1):
+            learn_times(pos_idx)
+            chance = tr_best[~is_target[tr_best]]
+            for s in (0, 1):
+                right, wrong = pos_idx[side[pos_idx] != s], chance[side[chance] != s]
+                if right.size == 0 or wrong.size == 0:
+                    return False
+                judges[s] = judge = Judge(X_f32, X_dyn, right, wrong, columns, judges[s], 42 + f + 10 * s + 100 * turn, n_threads)
+                at = np.flatnonzero(half == s)
+                judged[at] = judge(tr_idx[at])
+            pick = _best_peak_indices(np.arange(tr_idx.size, dtype=np.int32), judged, peak_rank[tr_idx], entity_key[tr_idx], contiguous=contiguous_entities)
+            found = tr_idx[pick]
+            q, won = _fast_mk_qvalues(judged[pick], is_target[found], pair_id[found], n_decoys_per_target, n_pairs_dense)
+            right = found[won & is_target[found] & (q <= 0.01)]
+            if right.size == 0:             # nothing stands out: what the scores alone suggested stays
+                settled = True
+                break
+            settled = turn > 1 and right.size < 1.005 * pos_idx.size
+            tr_best, pos_idx = found, right
+            if settled:
+                break
+        learn_times(pos_idx)
+        judge = Judge(X_f32, X_dyn, pos_idx, tr_best[~is_target[tr_best]], columns, judges[0], 42 + f, n_threads)
+        compare_times(val_idx, rt_z)
+        score[val_idx] = judge(val_idx)
+        parts.append(_best_peak_indices(val_idx, score, peak_rank, entity_key, contiguous=contiguous_entities))
+        diag["n_features_active"] = max(diag["n_features_active"], judge.n_columns)
+        diag["rounds"].append(turn)
+        diag["fold_pos_counts"].append(int(pos_idx.size))
+        diag["oof_rt_sigma_min"].append([round(float(times.sigma_rt), 4)])
+        diag["converged"] &= settled
+        return True
 
     try:
-        # A fold owns its training arrays. Release the previous held-out scores and
-        # inner models before the next regression, including on an early exit.
-        def fit_fold(f: int) -> bool:
-            nonlocal all_conv
-            val_idx = np.flatnonzero(folds == f).astype(np.int32)
-            tr_idx = np.flatnonzero(folds != f).astype(np.int32)
-            if val_idx.size == 0:
-                return True
-            tr_best = _best_peak_indices(tr_idx, base_score, peak_rank, entity_key, contiguous=contiguous_entities)
-            if int(is_target[tr_best].sum()) < 25 or int((~is_target[tr_best]).sum()) < 25:
-                return False
-            def _union_ent(_pri: np.ndarray, _sec: np.ndarray) -> np.ndarray:
-                if _pri.size == 0:
-                    return _sec
-                if _sec.size == 0:
-                    return _pri
-                return np.concatenate((_pri, _sec[~np.isin(entity_key[_sec], entity_key[_pri])]))
-
-            pos_idx = tr_best[_mk_eb_positives(
-                base_score[tr_best], is_target[tr_best], pair_id[tr_best], n_decoys_per_target, n_pairs_dense
-            )]
-            if alt_base_score is not None:
-                tr_best_a = _best_peak_indices(tr_idx, alt_base_score, peak_rank, entity_key, contiguous=contiguous_entities)
-                pos_a = tr_best_a[_mk_eb_positives(
-                    alt_base_score[tr_best_a], is_target[tr_best_a], pair_id[tr_best_a], n_decoys_per_target, n_pairs_dense
-                )]
-                if pos_a.size > pos_idx.size:
-                    pos_idx = _union_ent(pos_a, pos_idx)
-                    tr_best = tr_best_a
-                else:
-                    pos_idx = _union_ent(pos_idx, pos_a)
-                del pos_a, tr_best_a
-            if more is not None and more.shape[1] >= 1:
-                # Exact zero-constant Fisher independent decoy-tail combination: -ln(p_base) - ln(p_direct).
-                # 100% invariant to any monotone / positive rescaling (0.5x, 1x, 2x, 100x) of either score channel,
-                # and assigns -ln(1) == 0 to unobserved Stage-1 precursors tied at the minimum floor.
-                _dm_tr = ~is_target[tr_best]
-                _nd_tr = int(_dm_tr.sum())
-                if _nd_tr >= 4:
-                    _bs_t = base_score[tr_best]
-                    _de_t = more[tr_best, 0].astype(np.float64)
-                    _bs_ds = np.sort(-_bs_t[_dm_tr])
-                    _p1 = (1.0 + np.searchsorted(_bs_ds, -_bs_t, side="right")) / float(1 + _nd_tr)
-                    _de_floor = float(np.min(_de_t))
-                    _de_obs_d = _de_t[_dm_tr & (_de_t > _de_floor)]
-                    if _de_obs_d.size >= 4:
-                        _de_ds = np.sort(-_de_obs_d)
-                        _p2 = np.where(
-                            _de_t > _de_floor,
-                            (1.0 + np.searchsorted(_de_ds, -_de_t, side="right")) / float(1 + _de_obs_d.size),
-                            1.0,
-                        )
-                    else:
-                        _p2 = np.ones_like(_p1)
-                    _fisher_de = -np.log(_p1) - np.log(_p2)
-                else:
-                    _fisher_de = more[tr_best, 0].astype(np.float64)
-                pos_de = tr_best[_mk_eb_positives(
-                    _fisher_de, is_target[tr_best], pair_id[tr_best], n_decoys_per_target, n_pairs_dense
-                )]
-                pos_idx = _union_ent(pos_idx, pos_de)
-
-            if pos_idx.size == 0:
-                return False
-
-            if ns_orig is not None:
-                tr_st = tr_best[is_staggered[tr_best]]
-                if tr_st.size > 0:
-                    st_sub = _uniform_subsample(tr_st, 80000)
-                    stag_med = np.median(X_f32[st_sub[:, None], stag_col_idx[None, :]], axis=0).astype(np.float32)
-                    X_f32[ns_rows_all[:, None], stag_col_idx[None, :]] = stag_med
-                else:
-                    X_f32[ns_rows_all[:, None], stag_col_idx[None, :]] = ns_orig
-
-            cur_rt_mods = list(init_rt_mods)
-            cur_fwhm_meds = list(init_fwhm_med)
-            theta_final: np.ndarray | None = None
-            mu_final = inv_sd_final = np.array([])
-            rt_z_final = np.zeros(n_rows, dtype=np.float64)
-            d_med_final, d_mad_final, irls_prior_final = 0.0, 1.0, 0.0
-            best_lam_final = 10.0
-            warm_th = np.zeros(d_base + d_dyn + 1, dtype=np.float64)
-            tmp_scores = np.zeros(n_rows, dtype=np.float64)
-
-            for it in range(n_iters):
-                if it > 0 or pos_idx.size >= 40:
-                    new_mods, new_fw = [], []
-                    pr_pos = run_idx[pos_idx] if n_runs > 1 else None
-                    for ri in range(n_runs):
-                        rr = pos_idx[pr_pos == ri] if pr_pos is not None else pos_idx
-                        if rr.size >= 30:
-                            pp = rt_idx_src[rr]
-                            rm = _fit_dia_rt_model(pair_irt[pp], rt_apex[rr], *rt_bounds[ri][:2], pair_rt_feats[pp], *rt_bounds[ri][2:])
-                            new_mods.append(rm if rm.valid else cur_rt_mods[ri])
-                            new_fw.append(max(1.0, float(np.median(fwhm_scans[rr]))))
-                        else:
-                            new_mods.append(cur_rt_mods[ri])
-                            new_fw.append(cur_fwhm_meds[ri])
-                    cur_rt_mods = new_mods
-                    cur_fwhm_meds = new_fw
-
-                _fill_dyn(cur_rt_mods, cur_fwhm_meds, target_idx=tr_idx if n_runs == 1 else None, rt_z_buf=None if n_runs == 1 else rt_z_final)
-                neg_idx = tr_best[~is_target[tr_best]]
-                if max_fit_neg > 0 and neg_idx.size > max_fit_neg:
-                    neg_fit = _uniform_subsample(neg_idx, max_fit_neg)
-                    neg_w = float(neg_idx.size) / float(neg_fit.size)
-                else:
-                    neg_fit = neg_idx
-                    neg_w = 1.0
-                fit_idx = np.concatenate((pos_idx, neg_fit)).astype(np.int32)
-                y_fit = np.empty(fit_idx.size, dtype=np.float32)
-                y_fit[: pos_idx.size] = 1.0
-                y_fit[pos_idx.size :] = 0.0
-
-                # Compute standardization mean/std on order-invariant SplitMix64-hashed training subsample (max 120k rows)
-                st_sub = _hash_subsample(tr_best, pair_id, dr_src, run_idx, fp_src, 120000, 0x1111111111111111)
-                mu_b = np.mean(X_f32[st_sub], axis=0, dtype=np.float64)
-                sd_b = np.std(X_f32[st_sub], axis=0, dtype=np.float64)
-                mu_d = np.mean(X_dyn[st_sub], axis=0, dtype=np.float64)
-                sd_d = np.std(X_dyn[st_sub], axis=0, dtype=np.float64)
-                mu = np.ascontiguousarray(np.concatenate((mu_b, mu_d)), dtype=np.float64)
-                sd = np.concatenate((sd_b, sd_d))
-                with np.errstate(divide='ignore', invalid='ignore'):
-                    inv_sd = np.ascontiguousarray(np.where(sd > 1e-8, 1.0 / sd, 0.0), dtype=np.float64)
-                n_act = int((inv_sd > 0.0).sum())
-                if n_act == 0:
-                    break
-                diag["n_features_active"] = n_act
-
-                # Inner 2-fold group-CV lambda selection once on iter 0 (order-invariant 60k decoy cap)
-                if it == 0:
-                    neg_cv = _hash_subsample(neg_idx, pair_id, dr_src, run_idx, fp_src, 60000, 0x2222222222222222)
-                    cv_nw = float(neg_idx.size) / float(max(1, neg_cv.size))
-                    cv_idx = np.concatenate((pos_idx, neg_cv)).astype(np.int32)
-                    cv_y = np.empty(cv_idx.size, dtype=np.float32)
-                    cv_y[: pos_idx.size] = 1.0
-                    cv_y[pos_idx.size :] = 0.0
-                    g_cv = pair_id[cv_idx].astype(np.uint64)
-                    ih = ((g_cv * np.uint64(0xBF58476D1CE4E5B9)) >> np.uint64(33)) & np.uint64(1)
-                    best_lam = 20.0
-                    best_ll = np.inf
-                    w_in = [np.zeros(d_base + d_dyn + 1, dtype=np.float64), np.zeros(d_base + d_dyn + 1, dtype=np.float64)]
-                    for lam in lam_grid:
-                        ll_sum = 0.0
-                        for infold in (0, 1):
-                            im_v = ih == infold
-                            im_t = ~im_v
-                            if int(cv_y[im_t].sum()) < 5 or int((1.0 - cv_y[im_t]).sum()) < 5:
-                                continue
-                            if int(cv_y[im_v].sum()) < 2 or int((1.0 - cv_y[im_v]).sum()) < 2:
-                                continue
-                            th_i, _, _ = ext.fit_l2_logistic_irls_indexed(
-                                X_f32, X_dyn, cv_idx[im_t], cv_y[im_t], mu, inv_sd, lam, w_in[infold], 15, n_threads, cv_nw
-                            )
-                            w_in[infold] = th_i
-                            zv = ext.score_linear_indexed(X_f32, X_dyn, cv_idx[im_v], mu, inv_sd, th_i, n_threads)
-                            yv = cv_y[im_v]
-                            ll_sum += 0.5 * (
-                                float(np.mean(np.logaddexp(0.0, -zv[yv > 0.5])))
-                                + float(np.mean(np.logaddexp(0.0, zv[yv <= 0.5])))
-                            )
-                        if ll_sum < best_ll:
-                            best_ll = ll_sum
-                            best_lam = lam
-                    best_lam_final = best_lam
-
-                theta, conv, _ = ext.fit_l2_logistic_irls_indexed(
-                    X_f32, X_dyn, fit_idx, y_fit, mu, inv_sd, best_lam_final, warm_th, 50, n_threads, neg_w
-                )
-                all_conv = all_conv and bool(conv)
-                warm_th = theta
-                theta_final = theta
-                mu_final = mu
-                inv_sd_final = inv_sd
-                irls_prior_final = math.log(max(1, pos_idx.size) / max(1.0, float(neg_w) * neg_fit.size))
-
-                if it + 1 < n_iters:
-                    sc_tr = ext.score_linear_indexed(X_f32, X_dyn, tr_idx, mu, inv_sd, theta, n_threads)
-                    tmp_scores[tr_idx] = sc_tr
-                    del sc_tr
-                    tr_best_new = _best_peak_indices(tr_idx, tmp_scores, peak_rank, entity_key, contiguous=contiguous_entities)
-                    pos_new = tr_best_new[_mk_eb_positives(
-                        tmp_scores[tr_best_new], is_target[tr_best_new], pair_id[tr_best_new], n_decoys_per_target, n_pairs_dense
-                    )]
-                    if pos_new.size > 0:
-                        tr_best = tr_best_new
-                        pos_idx = pos_new
-                    else:
-                        break
-                else:
-                    neg_stat = _uniform_subsample(neg_idx, 400000)
-                    rd = ext.score_linear_indexed(X_f32, X_dyn, neg_stat, mu, inv_sd, theta, n_threads)
-                    d_med_final = float(np.median(rd))
-                    d_mad_final = max(1e-3, 1.4826 * float(np.median(np.abs(rd - d_med_final))))
-
-            if theta_final is None:
-                return False
-            if n_runs == 1:
-                _fill_dyn(cur_rt_mods, cur_fwhm_meds, target_idx=val_idx, rt_z_buf=rt_z_final, repredict=False)
-
-            diag["selected_lambdas"].append(float(best_lam_final))
-            diag["fold_pos_counts"].append(int(pos_idx.size))
-            diag["oof_rt_sigma_min"].append([round(float(rm.sigma_rt), 4) for rm in cur_rt_mods])
-
-            # Deterministic nonlinear second-stage rescorer (strictly inside outer I/L-grouped fold,
-            # scores all held-out peaks for nonlinear peak re-picking). Uses built-in standalone
-            # C++20 HistGBDT (hgb_core.hpp; zero scikit-learn runtime dependency, 1t == Nt exact).
-            use_nl = (pos_idx.size >= 40 and neg_idx.size >= 100)
-            sc_val = None
-            if use_nl:
-
-                _kb = _hgb_unique_base_cols(X_f32)
-                _cmap = np.ascontiguousarray(
-                    np.concatenate((_kb.astype(np.int32), np.arange(d_base, d_base + d_dyn, dtype=np.int32)))
-                    if _kb is not None
-                    else np.arange(d_base + d_dyn, dtype=np.int32),
-                    dtype=np.int32,
-                )
-                # Strictly inner 2-fold I/L-family-grouped OOF peak re-picking and RT refit inside tr_idx:
-                # val_idx never enters tr_idx, and every target + paired decoys stay in the same inner half.
-                _pos_cur = pos_idx
-                _tb_cur = tr_best
-                _prev_pos_set = None
-                _salt_f = np.uint64(0x9E3779B97F4A7C15 ^ (0x517CC1B727220A95 + int(f)))
-                _tr_h_map = ((gid_src[tr_idx].astype(np.uint64) * _salt_f) >> np.uint64(33)) & np.uint64(1)
-                _tr_oof_sc = np.full(tr_idx.size, -1e9, dtype=np.float64)
-                _in_iters = 600 // 4
-                _oof_rounds_done = 0
-                for _hit in range(1, 5):
-                    _in_ok = True
-                    for _inf in (0, 1):
-                        _inf_va_loc = np.flatnonzero(_tr_h_map == _inf).astype(np.int32)
-                        if _inf_va_loc.size == 0:
-                            continue
-                        _inf_tr_p_m = (((gid_src[_pos_cur].astype(np.uint64) * _salt_f) >> np.uint64(33)) & np.uint64(1)) != _inf
-                        _inf_tr_n_m = (((gid_src[_tb_cur].astype(np.uint64) * _salt_f) >> np.uint64(33)) & np.uint64(1)) != _inf
-                        _p_in = _pos_cur[_inf_tr_p_m]
-                        _neg_c = _tb_cur[_inf_tr_n_m & (~is_target[_tb_cur])]
-                        if _p_in.size < 20 or _neg_c.size < 50:
-                            _in_ok = False
-                            break
-                        _n_in = _uniform_subsample(_neg_c, max_fit_neg)
-                        _all_in = np.ascontiguousarray(np.concatenate((_p_in, _n_in)), dtype=np.int32)
-                        _y_in = np.empty(_all_in.size, dtype=np.float32)
-                        _y_in[: _p_in.size] = 1.0
-                        _y_in[_p_in.size :] = 0.0
-                        _t_in = ext.fit_hgb_indexed_cpp(
-                            X_f32, X_dyn, _all_in, _y_in, _cmap,
-                            int(_in_iters), 0.20, 10.0, 5, 31, 40,
-                            int(42 + f + 100 * _hit + 10 * _inf), int(n_threads),
-                        )
-                        _tr_oof_sc[_inf_va_loc] = _score_hgb_indexed(None, _t_in, X_f32, X_dyn, tr_idx[_inf_va_loc], n_threads, keep_base=_kb)
-                    if not _in_ok:
-                        break
-                    _tb_new_loc = _best_peak_indices(
-                        np.arange(tr_idx.size, dtype=np.int32),
-                        _tr_oof_sc,
-                        peak_rank[tr_idx],
-                        entity_key[tr_idx],
-                        contiguous=contiguous_entities,
-                    )
-                    _tb_new = tr_idx[_tb_new_loc]
-                    _q_new, _w_new = _fast_mk_qvalues(
-                        _tr_oof_sc[_tb_new_loc], is_target[_tb_new], pair_id[_tb_new], n_decoys_per_target, n_pairs_dense
-                    )
-                    _pos_new = _tb_new[_w_new & is_target[_tb_new] & (_q_new <= 0.01)]
-                    if _pos_new.size < 40:
-                        break
-                    _oof_rounds_done += 1
-                    _tb_cur = _tb_new
-                    _pos_cur = _pos_new
-                    if n_runs == 1 and _pos_cur.size >= 40:
-                        _pp2 = rt_idx_src[_pos_cur]
-                        _rm2 = _fit_dia_rt_model(pair_irt[_pp2], rt_apex[_pos_cur], *rt_bounds[0][:2], pair_rt_feats[_pp2], *rt_bounds[0][2:])
-                        if _rm2.valid:
-                            cur_rt_mods = [_rm2]
-                            cur_fwhm_meds = [max(1.0, float(np.median(fwhm_scans[_pos_cur])))]
-                            _fill_dyn(cur_rt_mods, cur_fwhm_meds, target_idx=tr_idx, rt_z_buf=None, repredict=True)
-                    if _prev_pos_set is not None:
-                        _rel_g = (_pos_new.size - _prev_pos_set.size) / max(1, _prev_pos_set.size)
-                        if _rel_g < 0.005:
-                            break
-                    _prev_pos_set = _pos_new
-                diag.setdefault("hgb_oof_rounds", []).append(int(_oof_rounds_done))
-                _neg_c = _tb_cur[~is_target[_tb_cur]]
-                _neg_fin = _uniform_subsample(_neg_c, max_fit_neg)
-                # Select outer HGB tree count via single early-stopping check on the FINAL outer training distribution
-                # (_pos_cur, _neg_fin) rather than the much smaller initial Pass-1 seed!
-                _es_idx = np.concatenate((_pos_cur, _uniform_subsample(_neg_fin, 80000))).astype(np.int32)
-                _mg_h = gid_src[_es_idx].astype(np.uint64)
-                _iv_h = (((_mg_h * np.uint64(0x94D049BB133111EB)) >> np.uint64(32)) % np.uint64(5)) == np.uint64(0)
-                _it_h = ~_iv_h
-                _y_es = np.empty(_es_idx.size, dtype=np.float32)
-                _y_es[: _pos_cur.size] = 1.0
-                _y_es[_pos_cur.size :] = 0.0
-                _best_it = 200
-                if (
-                    int(_y_es[_iv_h].sum()) >= 20
-                    and int((1.0 - _y_es[_iv_h]).sum()) >= 50
-                    and int(_y_es[_it_h].sum()) >= 50
-                ):
-                    _best_it = int(ext.fit_hgb_early_stop_indexed_cpp(
-                        X_f32, X_dyn,
-                        np.ascontiguousarray(_es_idx[_it_h], dtype=np.int32),
-                        np.ascontiguousarray(_y_es[_it_h], dtype=np.float32),
-                        np.ascontiguousarray(_es_idx[_iv_h], dtype=np.int32),
-                        np.ascontiguousarray(_y_es[_iv_h], dtype=np.float32),
-                        _cmap, 50, 600, 0.05, 10.0, 5, 31, 40, int(42 + f), int(n_threads),
-                    ))
-                diag.setdefault("hgb_selected_iters", []).append(int(_best_it))
-                if _best_it >= 600:
-                    diag["hgb_cap_hit"] = True
-                _all_fin = np.ascontiguousarray(np.concatenate((_pos_cur, _neg_fin)), dtype=np.int32)
-                _y_fin = np.empty(_all_fin.size, dtype=np.float32)
-                _y_fin[: _pos_cur.size] = 1.0
-                _y_fin[_pos_cur.size :] = 0.0
-                hgb_trees = ext.fit_hgb_indexed_cpp(
-                    X_f32, X_dyn, _all_fin, _y_fin, _cmap,
-                    int(_best_it), 0.05, 10.0, 5, 31, 40, int(42 + f), int(n_threads),
-                )
-                neg_stat_m = _uniform_subsample(_neg_c, 200000)
-                if n_runs == 1:
-                    _fill_dyn(cur_rt_mods, cur_fwhm_meds, target_idx=val_idx, rt_z_buf=rt_z_final, repredict=False)
-                rv_m = _score_hgb_indexed(None, hgb_trees, X_f32, X_dyn, val_idx, n_threads, keep_base=_kb)
-                rd_m = _score_hgb_indexed(None, hgb_trees, X_f32, X_dyn, neg_stat_m, n_threads, keep_base=_kb)
-                dm_m = float(np.median(rd_m))
-                dd_m = max(1e-3, 1.4826 * float(np.median(np.abs(rd_m - dm_m))))
-                raw_lin = ext.score_linear_indexed(X_f32, X_dyn, val_idx, mu_final, inv_sd_final, theta_final, n_threads)
-                sc_lin = (raw_lin - d_med_final) / d_mad_final
-                # Blend HGB (nonlinear interactions) with IRLS (smooth tail extrapolation) on sample-prior-free log-Bayes-factor scale
-                hgb_prior = math.log(max(1, _pos_cur.size) / max(1, _neg_fin.size))
-                sc_val = (np.asarray(rv_m, dtype=np.float64) - hgb_prior) + 0.25 * dd_m * sc_lin
-                diag["nonlinear_backend"] = "hgb+irls"
-                diag["hgb_backend"] = "cpp20_flat"
-                diag["rescorer_backend"] = "hgb+lin"
-            if sc_val is None:
-                raw_val = ext.score_linear_indexed(X_f32, X_dyn, val_idx, mu_final, inv_sd_final, theta_final, n_threads)
-                sc_val = np.asarray(raw_val, dtype=np.float64) - irls_prior_final
-                if diag.get("rescorer_backend") == "base":
-                    diag["rescorer_backend"] = "lin"
-            tmp_scores[val_idx] = sc_val
-            vb_idx = _best_peak_indices(val_idx, tmp_scores, peak_rank, entity_key, contiguous=contiguous_entities)
-            v_pos = np.searchsorted(val_idx, vb_idx)
-            chosen_parts.append(vb_idx)
-            score_parts.append(sc_val[v_pos])
-            rtz_parts.append(rt_z_final[vb_idx])
-            return True
-
-        for f in range(n_folds):
-            if not fit_fold(f):
-                return _fallback()
+        # A fold owns its training arrays: they are released before the next one starts.
+        if not all(judge_fold(f) for f in range(n_folds)):
+            return _fallback()
     finally:
         if ns_orig is not None:
             X_f32[ns_rows_all[:, None], stag_col_idx[None, :]] = ns_orig
-
-    chosen = np.concatenate(chosen_parts)
-    out_sc = np.concatenate(score_parts)
-    out_rtz = np.concatenate(rtz_parts)
-    ord_c = np.argsort(chosen, kind="mergesort")
-    diag["used_rescoring"] = True
-    diag["converged"] = bool(all_conv)
-    return chosen[ord_c], out_sc[ord_c], out_rtz[ord_c], diag
+    chosen = np.sort(np.concatenate(parts), kind="mergesort")
+    diag.update(used_rescoring=True, rescorer_backend="evidence+trees")
+    return chosen, score[chosen], rt_z[chosen], diag
 
 
 def _is_standard_carbam_modseq(ms: str) -> bool:
@@ -4096,19 +3790,13 @@ def _search_dia_pipeline(
             del _rt_nll2, _raw_r2
             pass2_seed_info = {"mode": "dual_union_infold"}
             drp2 = _delta_rank_peak_contiguous(base_s2, ek2)
-            ridx2 = np.zeros(n_peaks_r, dtype=np.int32)
             chosen_r, sc_r, rtz_r, rdiag_r = _dia_group_cv_rescore_and_pick(
                 h2["X_base"], drp2, feat_names, h2["is_staggered"].astype(bool),
-                base_s2, ist2, pid2, ek2, h2["peak_rank"], ridx2, rt2, fw2,
+                base_s2, ist2, pid2, ek2, h2["peak_rank"], rt2, fw2,
                 library.irt if has_distinct_decoy_irt else pair_irt,
                 prec_rt_feats if has_distinct_decoy_irt and prec_rt_feats is not None else pair_rt_feats,
-                [(rt_min_v, rt_max_v, cycle)], [rt_mod],
-                [float(sigma_sc * 1.4142135623730951 * 2.35482)], m, n_threads,
-                cv_group_id=cv_gid2,
-                rt_key=ek2 if has_distinct_decoy_irt else None,
-                decoy_rank=dr2,
-                run_fp_hashes=np.asarray([run_fp_h], dtype=np.uint64),
-                contiguous_entities=True, max_fit_neg=0,
+                (rt_min_v, rt_max_v, cycle), rt_mod, float(sigma_sc * 1.4142135623730951 * 2.35482), m, n_threads,
+                cv_group_id=cv_gid2, rt_key=ek2 if has_distinct_decoy_irt else None, contiguous_entities=True,
                 alt_base_score=_sc_coel2, alt_delta_rank_peak=_drp_coel2,
                 more=_side_by_side(None if _direct_r is None else _direct_r.columns(pidx2, rt2, fw2 * cycle), None if mob is None else mob.evidence(pidx2, h2["mobility"])),
             )
@@ -4122,7 +3810,7 @@ def _search_dia_pipeline(
                         h2["X_base"][np.ix_(chosen_r, [j for j, c in enumerate(feat_names) if "ms1" in c])],
                     ]), n_threads,
                 )
-            del cv_gid2, pid2, dr2, ek2, ist2, rt2, fw2, ridx2, _sc_coel2, _drp_coel2
+            del cv_gid2, pid2, dr2, ek2, ist2, rt2, fw2, _sc_coel2, _drp_coel2
             # Keep only the single winning peak per precursor for this run (frees rejected peaks immediately!)
             win_part_r = {
                 "prec_idx": pidx2[chosen_r],
@@ -4439,7 +4127,6 @@ def _search_dia_pipeline(
         "n_rows_peaks": int(sum(d["n_rows_peaks"] for d in res_diags_all)),
         "used_rescoring": any(d["used_rescoring"] for d in res_diags_all),
         "converged": all(d["converged"] for d in res_diags_all),
-        "hgb_cap_hit": any(d.get("hgb_cap_hit", False) for d in res_diags_all),
     }
 
     res_diag["protein_prior"] = prior_diag
@@ -4597,7 +4284,6 @@ def _search_dia_pipeline(
         "nan_count": int(np.isnan(rescored).sum() + np.isnan(global_scores).sum() + np.isnan(prec_q).sum()),
         "inf_count": int(np.isinf(rescored).sum() + np.isinf(global_scores).sum() + np.isinf(prec_q).sum()),
         "cap_hit": not bool(res_diag.get("converged", True)),
-        "hgb_cap_hit": bool(res_diag.get("hgb_cap_hit", False)),
         "fdr_target": float(fdr),
         "flr_target": float(flr),
     }
@@ -4779,7 +4465,7 @@ def _empty_result(
     diag: dict[str, Any],
     design: pd.DataFrame | None = None,
 ) -> CupellaResult:
-    diag = {"converged": True, "nan_count": 0, "inf_count": 0, "cap_hit": False, "hgb_cap_hit": False, **diag}
+    diag = {"converged": True, "nan_count": 0, "inf_count": 0, "cap_hit": False, **diag}
     if run_meta_rows:
         obs = pd.DataFrame(run_meta_rows).set_index("run_id")
         _attach_design(obs, design)

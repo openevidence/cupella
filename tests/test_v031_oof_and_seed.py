@@ -11,7 +11,7 @@ from cupella import engine, library
 
 
 def test_version_and_search_signature() -> None:
-    assert cupella.__version__ == "0.11.0"
+    assert cupella.__version__ == "0.12.0"
     params = list(inspect.signature(cupella.search).parameters.keys())
     assert len(params) == 11, f"Expected 11-arg cupella.search API, got {params}"
 
@@ -57,57 +57,38 @@ def test_derived_anchor_tail_rt_window() -> None:
     assert float(hi[0] - lo[0]) >= 2.0 * mod.tail_half_min - 1e-4
 
 
-def test_inner_oof_gid_disjointness_guard(monkeypatch) -> None:
-    """Verify inner 2-fold OOF HGB fits never mix paired targets/decoys across halves or include val_idx."""
-    from cupella import _cupella_ext as _ext
+def test_a_judge_never_learns_from_what_it_judges(monkeypatch) -> None:
+    """Every judge is taught by other peptide families than those it judges: in the rounds and for the final score."""
     rng = np.random.default_rng(42)
-    n_pairs = 900
-    m = 3
+    n_pairs, m = 900, 3
     n = n_pairs * (1 + m)
     pid = np.repeat(np.arange(n_pairs, dtype=np.int64), 1 + m)
-    dr = np.tile(np.arange(1 + m, dtype=np.int32), n_pairs)
-    ist = dr == 0
-    gid = pid.copy()  # distinct I/L family per pair, shared by target + 3 decoys
-    # Strong separable signal on first 600 targets so inner OOF fires!
+    ist = np.tile(np.arange(1 + m), n_pairs) == 0
     X = rng.normal(0.0, 1.0, size=(n, 6)).astype(np.float32)
-    sig = ist & (pid < 600)
-    X[sig, 0] += 4.5
-    X[sig, 1] += 3.5
-    # Encode gid in column 5 (float32 exact for < 2^24) so our spy verifies training rows directly!
-    X[:, 5] = gid.astype(np.float32)
-    base = X[:, 0].astype(np.float64)
-    drp = np.zeros(n, dtype=np.float32)
-    ek = np.arange(n, dtype=np.int64)
-    pr = np.zeros(n, dtype=np.int32)
-    ridx = np.zeros(n, dtype=np.int32)
-    rt = rng.uniform(5.0, 50.0, size=n)
-    fw = np.full(n, 3.0)
-    irt = np.linspace(0.0, 100.0, n_pairs)
-    rt_mod = engine._DiaRTModel(base=None)
-    fnames = [f"f{i}" for i in range(6)]
-    seen_inner: list[tuple[int, set[int]]] = []
-    orig_fit = _ext.fit_hgb_indexed_cpp
-    def spy_fit(Xb, Xd, fit_idx, y_fit, col_map, max_iter, lr, l2, md, ml, msl, seed, nt):
-        rs = int(seed)
-        if rs >= 142:  # inner OOF fits use 42 + f + 100*_hit + 10*_inf
-            seen_inner.append((rs, set(int(round(v)) for v in Xb[fit_idx, 5])))
-        return orig_fit(Xb, Xd, fit_idx, y_fit, col_map, max_iter, lr, l2, md, ml, msl, seed, nt)
-    monkeypatch.setattr(_ext, "fit_hgb_indexed_cpp", spy_fit)
+    X[ist & (pid < 600), 0] += 4.5
+    X[ist & (pid < 600), 1] += 3.5
+    compared = 0
+
+    class Spy(engine.Judge):
+        def __init__(self, base, more, right, chance, columns, like, seed, n_threads):
+            super().__init__(base, more, right, chance, columns, like, seed, n_threads)
+            self.families = set(pid[np.concatenate((right, chance))].tolist())
+            assert like is None or like.families <= self.families        # nor does it start from one that knew more
+
+        def __call__(self, rows):
+            nonlocal compared
+            compared += 1
+            assert self.families.isdisjoint(pid[rows].tolist())
+            return super().__call__(rows)
+
+    monkeypatch.setattr(engine, "Judge", Spy)
     _, _, _, diag = engine._dia_group_cv_rescore_and_pick(
-        X, drp, fnames, np.zeros(n, dtype=bool), base, ist, pid, ek, pr, ridx, rt, fw,
-        irt, np.zeros((n_pairs, 2), dtype=np.float64), [(0.0, 60.0)], [rt_mod], [3.0], m, 1,
-        cv_group_id=gid, decoy_rank=dr, contiguous_entities=True, max_fit_neg=0,
+        X, np.zeros(n, dtype=np.float32), [f"f{i}" for i in range(6)], np.zeros(n, dtype=bool), X[:, 0].astype(np.float64), ist, pid, np.arange(n, dtype=np.int64),
+        np.zeros(n, dtype=np.int32), rng.uniform(5.0, 50.0, size=n), np.full(n, 3.0), np.linspace(0.0, 100.0, n_pairs), np.zeros((n_pairs, 2)),
+        (0.0, 60.0), engine._DiaRTModel(base=None), 3.0, m, 1, cv_group_id=pid.copy(), contiguous_entities=True,
     )
-    assert diag.get("hgb_oof_rounds") and max(diag["hgb_oof_rounds"]) >= 1
-    assert len(seen_inner) >= 2
-    by_rs = dict(seen_inner)
-    # Each pair of inner halves (_inf=0 vs _inf=1) at the same (f, _hit) must have strictly disjoint gid sets!
-    checked = 0
-    for rs0, g0 in by_rs.items():
-        if (rs0 + 10) in by_rs:
-            assert g0.isdisjoint(by_rs[rs0 + 10]), f"Inner OOF gid leak for rs={rs0}"
-            checked += 1
-    assert checked >= 1
+    assert min(diag["rounds"]) >= 2
+    assert compared == 2 * sum(diag["rounds"]) + 3
 
 
 def test_uniform_subsample_zero_duplicates_close_to_cap() -> None:

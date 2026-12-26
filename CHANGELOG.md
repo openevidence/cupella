@@ -2,6 +2,16 @@
 
 All notable changes to CUPELLA are documented in this file.
 
+## [0.12.0] - 2026-12-26
+
+### Added
+- **Unified single-judge DIA rescoring (`src/cupella/evidence.py`, `src/cupella/_core/evidence_core.hpp`, `src/cupella/_core/hgb_core.hpp`, `src/cupella/engine.py`):** Replaces the legacy two-stage IRLS + early-stopping HistGBDT + `0.25`-blend pipeline with one cross-fitted empirical-Bayes random-walk evidence model (`Walk::fit` + all-row radix bin edges with zero row-order subsampling) boosted by 100 column-subsampled depth-4 trees on a sample-prior-free log-likelihood-ratio scale (net `-274` lines in `engine.py`).
+- **Present-protein planted-false-peptide calibration receipt:** Planting all 366,364 foreign precursors onto the 300 most peptide-rich present *E. coli* proteins (`157:1` false:true ratio inside host proteins) yields `0.692%` unscaled planted share at 1% FDR (`1.07%–1.38%` entrapment-scaled equivalent; `2.022%` at 5% FDR) and `3.12%` / `8.88%` conditional on the 300-host-protein subset.
+
+### Changed
+- **Faster & deeper DIA across all 13 paired workloads (`1.02x` to `1.54x` speedup, 12/12 standard DIA cohorts gain protein groups):** Lifts SWATH library DIA +7.85% precursors (`19,317` to `20,834`, `0.125%` eFDP, `+171` protein groups, `1.06x` faster), SWATH library-free +5.25% (`24,191` to `25,462`, `0.024%` eFDP, `1.12x` faster), HeLa library-free past 100k precursors (`99,942` to `100,417`, `0.024%` eFDP, `1.39x` faster), Exploris 4-run HYE (`64,952` to `65,363`, `8,050` to `8,126` PGs, `1.19x` faster, tightening all 3 species' MaxLFQ bias, IQR, and quantified counts simultaneously!), HeLa/Mouse library DIA `1.35x`–`1.38x` faster, Null-MBR `1.33x` faster, and 4-run timsTOF `dia-PASEF` `1.32x` faster (`364.7` to `276.1 s`, `-400 MiB` RAM). `DIAphos` 1% FLR site eFDP moves from `1.103%` to `0.553%` (`2` to `1` entrapment hits, overlapping CIs), SWATH 5-seed PG flips fall (`16.62%` to `13.82%`, SD `114.7` to `126.5`), *E. coli* 5-seed SD moves `73.7` to `40.3` (PG flips `7.19%` to `7.65%`, F-test `p = 0.27`), *E. coli* library paired eFDP uses the exact paired `1:1` formula (`0.587%` to `0.598%`, vs. `0.455%` on an earlier scale in `0.11.0` notes), and all 3 tested DDA runs give identical counts. Peak RSS rises `+2.3 GiB` (`+8.7%` / `+8.3%`) on library-free HeLa and Mouse from all-row radix evidence binning.
+- **Last of the 9 original constant cliffs retired (`0 / 9` original DIA/DDA cliffs in `C3_CONSTANT_AUDIT.md`):** Non-parametric 64-step fragment-error tables flatten `ms2_tol` Student-t `df = 2..8` on archived `0.12.0` SWATH library (`20,517 / 20,834 / 20,539`, `-1.52% / -1.42%` vs. `-8.1% / -7.4%` in `0.5.0`; a pre-final `v0.12.0-dev` SWATH library-free check gave `25,269 / 25,571 / 25,425`, `-1.18% / -0.57%`). One sparse-TMT data-sufficiency guard (`_ENOUGH = 50`) remains tracked separately.
+
 ## [0.11.0] - 2026-12-26
 
 ### Added

@@ -19,6 +19,7 @@
 #include "unmix.hpp"
 #include "isobaric.hpp"
 #include "dia_core.hpp"
+#include "evidence_core.hpp"
 #include "hgb_core.hpp"
 #include "ptm_core.hpp"
 #include "lib_core.hpp"
@@ -2987,7 +2988,7 @@ PYBIND11_MODULE(_cupella_ext, m) {
         py::array_t<int32_t, py::array::c_style | py::array::forcecast> col_map,
         int max_iter, double lr, double l2_reg,
         int max_depth, int max_leaf_nodes, int min_samples_leaf,
-        uint64_t seed, int n_threads, std::optional<py::array_t<double, py::array::c_style | py::array::forcecast>> start
+        uint64_t seed, int n_threads, std::optional<py::array_t<double, py::array::c_style | py::array::forcecast>> start, double columns
     ) {
         const auto mv = validate_hgb_matrices(X_base, X_dyn, "fit_hgb_indexed_cpp");
         if (start) validate_hgb_1d_len(*start, mv.n_rows, "start", "fit_hgb_indexed_cpp");
@@ -3003,7 +3004,7 @@ PYBIND11_MODULE(_cupella_ext, m) {
                 fit_idx.data(), y_fit.data(), static_cast<int32_t>(fit_idx.size()),
                 col_map.data(), static_cast<int32_t>(col_map.size()),
                 max_iter, lr, l2_reg, max_depth, max_leaf_nodes, min_samples_leaf, seed, n_threads,
-                start ? start->data() : nullptr
+                start ? start->data() : nullptr, columns
             );
         }
         return py::make_tuple(
@@ -3011,7 +3012,37 @@ PYBIND11_MODULE(_cupella_ext, m) {
             vec_to_np(mdl.value), vec_to_np(mdl.left), vec_to_np(mdl.right),
             vec_to_np(mdl.is_leaf), vec_to_np(mdl.miss_left), mdl.baseline
         );
-    }, py::arg("X_base"), py::arg("X_dyn"), py::arg("fit_idx"), py::arg("y_fit"), py::arg("col_map"), py::arg("max_iter"), py::arg("lr"), py::arg("l2_reg"), py::arg("max_depth"), py::arg("max_leaf_nodes"), py::arg("min_samples_leaf"), py::arg("seed"), py::arg("n_threads"), py::arg("start") = py::none());
+    }, py::arg("X_base"), py::arg("X_dyn"), py::arg("fit_idx"), py::arg("y_fit"), py::arg("col_map"), py::arg("max_iter"), py::arg("lr"), py::arg("l2_reg"), py::arg("max_depth"), py::arg("max_leaf_nodes"), py::arg("min_samples_leaf"), py::arg("seed"), py::arg("n_threads"), py::arg("start") = py::none(), py::arg("columns") = 1.0);
+
+    py::class_<Evidence>(m, "Evidence")
+        .def_readonly("start", &Evidence::start)
+        .def_readonly("penalty", &Evidence::penalty)
+        .def_property_readonly("columns", [](const Evidence& e) { return vec_to_np(e.column); })
+        .def_property_readonly("values", [](const Evidence& e) { return vec_to_np(e.value); })
+        .def_property_readonly("edges", [](const Evidence& e) { return vec_to_np(e.edge); })
+        .def_property_readonly("weights", [](const Evidence& e) { return vec_to_np(e.weight); })
+        .def_property_readonly("fitted", [](const Evidence& e) { return vec_to_np(e.fitted); })
+        .def("score", [](const Evidence& e, py::array_t<float, py::array::c_style | py::array::forcecast> base, py::array_t<float, py::array::c_style | py::array::forcecast> more, py::array_t<int32_t, py::array::c_style | py::array::forcecast> index, int n_threads) {
+            const auto mv = validate_hgb_matrices(base, more, "Evidence.score");
+            validate_hgb_row_idx(index, mv.n_rows, false, "index", "Evidence.score");
+            for (const int32_t c : e.column) if (c >= mv.d_b + mv.d_d) throw std::invalid_argument("Evidence.score: fewer columns than in training");
+            std::vector<double> out;
+            { py::gil_scoped_release rel; out = score_evidence(e, mv.xb, mv.d_b, mv.xd, mv.d_d, index.data(), static_cast<int64_t>(index.size()), n_threads); }
+            return vec_to_np(out);
+        }, py::arg("base"), py::arg("more"), py::arg("index"), py::arg("n_threads"));
+
+    m.def("fit_evidence", [](py::array_t<float, py::array::c_style | py::array::forcecast> base, py::array_t<float, py::array::c_style | py::array::forcecast> more, py::array_t<int32_t, py::array::c_style | py::array::forcecast> index,
+                             py::array_t<float, py::array::c_style | py::array::forcecast> right, py::array_t<int32_t, py::array::c_style | py::array::forcecast> columns, const Evidence* like, int n_threads) {
+        const auto mv = validate_hgb_matrices(base, more, "fit_evidence");
+        validate_hgb_row_idx(index, mv.n_rows, true, "index", "fit_evidence");
+        validate_hgb_1d_len(right, static_cast<int64_t>(index.size()), "right", "fit_evidence");
+        hgb_detail::validate_finite_labels(right.data(), static_cast<int32_t>(right.size()), "fit_evidence");
+        if (columns.ndim() != 1) throw std::invalid_argument("fit_evidence: columns must be 1D");
+        for (py::ssize_t k = 0; k < columns.size(); ++k) if (columns.data()[k] < 0 || columns.data()[k] >= mv.d_b + mv.d_d) throw std::invalid_argument("fit_evidence: no such column");
+        Evidence e;
+        { py::gil_scoped_release rel; e = fit_evidence(mv.xb, mv.d_b, mv.xd, mv.d_d, index.data(), right.data(), static_cast<int64_t>(index.size()), columns.data(), static_cast<int32_t>(columns.size()), like, n_threads); }
+        return e;
+    }, py::arg("base"), py::arg("more"), py::arg("index"), py::arg("right"), py::arg("columns"), py::arg("like").none(true), py::arg("n_threads"));
 
     m.def("fit_hgb_early_stop_indexed_cpp", [](
         py::array_t<float, py::array::c_style | py::array::forcecast> X_base,

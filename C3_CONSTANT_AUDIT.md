@@ -1,6 +1,6 @@
-# CUPELLA 0.10.0 — Constant-Cliff Audit (`C3`)
+# CUPELLA 0.12.0 — Constant-Cliff Audit (`C3`)
 
-CUPELLA exposes zero user-facing tuning knobs, though it is not literally constant-free. Audited on `src_sha256 = 9002156ebb870175b71bfccc6f9d0de68a7078264c47225622adca22c8408023` (`HEAD:src = b71a08a112df031d77de129a3d6c8004805a32ae`, 12 Python + 22 C++20 = 34 files under `src/`).
+CUPELLA exposes zero user-facing tuning knobs, though it is not literally constant-free. Audited on `src_sha256 = 904caee6e0b88011ea0cce28a68cacb2a9f11461e2f379812a36ca3441dfb751` (`HEAD:src = aa22c17e7ac4098a23db571eeeeee8600cdacb6e`, 43 files under `src/`).
 
 ## 1. Literal Inventory & Canonicalization Summary
 - **Python uppercase named constants:** 66 (all-scope constant assignments; 58 module-level uppercase names across `src/cupella/*.py`)
@@ -8,13 +8,16 @@ CUPELLA exposes zero user-facing tuning knobs, though it is not literally consta
   1. `pre_tol` multiplier (`6.0`, formerly `CLIFF/HEURISTIC`) — replaced by Grenander-PAVA tail boundary `det_linalg::grenander_precursor_tol` (`src/cupella/_core/rt_net.hpp:1136`, bound at `src/cupella/_core/bindings.cpp:1978`, called at `src/cupella/calibration.py:148`, clamped to 4–40 ppm with `<20`-match parametric fallback, `0.5x/2x` flat `<= 0.82%`).
   2. `a4_min_unclaimed = 2` (formerly `CLIFF/HEURISTIC`) — replaced by zero-constant continuous `u*(2-u)` unclaimed-cosine weighting (`src/cupella/_core/dia_core.hpp`).
   3. All 6 formerly open DIA seed-path constants (`rt_w_rank = 1.5`, `rt_clip = 12.0`, `n_anch_thr = 40`, `n_pos_thr = 30`, `n_min_pos = 15`, `n_min_neg = 50`) — retired via Sanov-KL / variance-matched Multi-Knockoff+ seeding (`src/cupella/engine.py:2089`) and empirical-Bayes DIA calibration.
-- **Open constant cliffs remaining: 1 / 9.** Zero new cliffs introduced in `0.9.0` or `0.10.0`.
+- **Retired in 0.12.0 (final 1 of the 9 original constant cliffs -> `0 / 9` original DIA/DDA cliffs remaining):**
+  4. `ms2_tol` Student-t `df = 4` (`src/cupella/engine.py`) — flattened from `-8.12% / -7.37%` (measured in `0.5.0`) down to `-1.52% / -1.42%` (`20,517 / 20,834 / 20,539` precursors) on archived `0.12.0` SWATH library DIA (and `-1.18% / -0.57%` on pre-final `v0.12.0-dev` SWATH library-free) by unified 64-step non-parametric evidence tables (`evidence_core.hpp`).
+- **Original DIA/DDA constant cliffs remaining: 0 / 9.** One separately tracked sparse-TMT data-sufficiency guard (`_ENOUGH = 50` in `src/cupella/isobaric.py`, 0 change on full runs at `25/100`) remains documented below.
 
-### Open Constant Cliffs (1)
+### Open Constant Cliffs (0 of 9 Original DIA/DDA Cliffs; 1 Sparse-TMT Data-Sufficiency Guard)
 
 | # | Name | Location | Value | Class | Sensitivity / Notes |
 |---:|---|---|---:|---|---|
-| 1 | `ms2_tol` Student-t `df` | `src/cupella/engine.py:3570` (applied `:3745`) | 4 | `CLIFF/HEURISTIC` | SWATH `-8.1%` at `df=2`, `-7.4%` at `df=8`; kept over Grenander fragment tolerance to preserve >20k SWATH library-free precursors without a `-3.75%` 2x cliff. |
+| — | *All 9 original DIA/DDA constant cliffs retired* | — | — | `HARMLESS_FLAT` / `DERIVED` | Final open cliff `ms2_tol` Student-t `df = 4` retired in `0.12.0` (`<= 1.52%` across `df = 2, 4, 8`). |
+| 1 | `_ENOUGH` (TMT co-isolation fit spectrum sufficiency gate) | `src/cupella/isobaric.py:38` | 50 | `DATA_SUFFICIENCY_GUARD` (Open) | 0 change at `25/100` on full TMT runs; switches between 49 and 50 spectra on ultra-sparse runs (returns missing errors rather than false positives). |
 
 ### Audited 0.8.x–0.10.0 Algorithmic Constants (`HARMLESS_FLAT`, `DERIVED`, `DATA_SUFFICIENCY_GUARD`, `INFRA/GUARD`, & `UNSWEPT`)
 
@@ -154,7 +157,7 @@ Each algorithmic constant was halved and doubled on seven searches (three DDA ru
 
 | Name | Location | Value | Class | Evidence / status |
 |---|---|---:|---|---|
-| `_ENOUGH` (TMT co-isolation fit spectrum sufficiency gate) | `src/cupella/isobaric.py` | 50 | `CLIFF/HEURISTIC` (Open) | Disclosed data-sufficiency cliff: 0 change at 25/100 on 4 real runs; switches between 49 and 50 spectra on sparse runs (returns missing errors rather than false positives). Tracked as open canonicalization target alongside `ms2_tol t4 df = 4`. |
+| `_ENOUGH` (TMT co-isolation fit spectrum sufficiency gate) | `src/cupella/isobaric.py` | 50 | `CLIFF/HEURISTIC` (Open) | Disclosed data-sufficiency cliff: 0 change at 25/100 on 4 real runs; switches between 49 and 50 spectra on sparse runs (returns missing errors rather than false positives). Sole remaining sparse-TMT data-sufficiency guard after retiring all 9 original DIA/DDA constant cliffs (`ms2_tol t4 df = 4` retired in `0.12.0`). |
 | `_LIGHT_N`, `_HEAVY_PER_DA`, `_UNSEEN`, `_DEFAULT_HALF_WIDTH` | `src/cupella/isobaric.py` | 200 / 2e-4 / 0.1 / 0.35 | `HARMLESS_FLAT` / `INFRA/GUARD` | 0.5x/2x sensitivity sweep: `<= 0.010` log2 median shift on real recordings (`<= 0.016` on knock-out ratios); `_UNSEEN` affects only spectra lacking both MS1 survey and complement ions. |
 | `_run_dia_symmetric_mbr` fold scaling | `src/cupella/engine.py` | `log(pos/neg)` (retired `1e-3` MAD floor) | `DERIVED` | Replaced `max(1e-3, MAD)` fold scaling with exact sample-prior-free log-Bayes-factor (`rv - log(pos/neg)`), eliminating 100x small-run fold stretch. |
 
@@ -181,5 +184,16 @@ Each was halved and doubled on four data-dependent runs (12,868 to 46,230 matche
 | Name / Expression | File | Value | Class | Audit Justification |
 |---|---|---:|---|---|
 | `_FEW`, `_FOLDS`, `_REACH`, `_FAR`, `_SLICE` | `src/cupella/mobility.py` | 50 / 3 / 3.0 / 10.0 / 3.0 | `INFRA/GUARD` / `HARMLESS_FLAT` | Minimum 50 confident anchors for 3-fold OOF mobility regression; `3.0`-SD window/slice width and `10.0`-SD far clamp match Gaussian/Cauchy peak support. |
-| `_MAX_GAPS = 50`, `climb = 2.0`, `kPieces = 1024` | `src/cupella/tims.py`, `src/cupella/_core/tims_reader.hpp` | 50 / 2.0 / 1024 | `INFRA/TILE` | Bounded calibration-gap sample, `2*sigma` centroid mode-climbing reach, and 1,024-piece streaming batch size. |
+| `climb = 2.0`, `kPieces = 1024` | `src/cupella/_core/tims_reader.hpp` | 2.0 / 1024 | `INFRA/TILE` | `2*sigma` centroid mode-climbing reach and 1,024-piece streaming batch size. |
 | Giant-component fallback & fold guards (`0.85`, `32`, `16`) | `src/cupella/prior.py` | 0.85 / 32 / 16 | `INFRA/GUARD` | Round-robin fallback when one connected component exceeds 85% of peptides; minimum 32 peptides for `MatchOdds` and 16 training rows per fold. |
+
+### Unified Single-Judge DIA Rescoring (`src/cupella/evidence.py`, `src/cupella/_core/evidence_core.hpp`, `src/cupella/engine.py`) & Retirement of `ms2_tol` Student-t `df = 4` (`0 / 9` Open Cliffs!)
+
+Because every DIA feature column (including fragment mass-error features) now enters through a non-parametric 64-step empirical-Bayes random-walk table plus depth-4 column-subsampled trees, far-tail chance peaks admitted at wider `ms2_tol` saturate cleanly in the outer bins instead of tilting a global linear weight. Across `df in {2, 4, 8}`, archived final `0.12.0` **SWATH library DIA** moves by at most `-1.52% / -1.42%` (`20,517 / 20,834 / 20,539` precursors, down from `-8.12% / -7.37%` in `0.5.0`), and a pre-final `v0.12.0-dev` **SWATH library-free DIA** check moved by `-1.18% / -0.57%` (`25,269 / 25,571 / 25,425` vs. final `25,462`), retiring the last of the 9 original constant cliffs (`0 / 9` original DIA/DDA cliffs remaining). Row-order `kSample = 65536` and `kFew = 8` warm-start strides were eliminated completely. Solver/tiling infra literals in `evidence_core.hpp` (`kTile = 32`, `kBlocks = 64`, `kTogether = 16`, `rough` clamp `[1e-9, 100.0]`, `1e-5` curvature skip, `0.25` Hessian refresh, `1e-9`/`1e-12` Cholesky floors, `1e-3` line-search floor, `1e-4` Armijo) are strictly numerical/SIMD `INFRA/TILE` constants.
+
+| Name / Expression | File | Value | Class | Audit Justification |
+|---|---|---:|---|---|
+| `ms2_tol` Student-t `df = 4` | `src/cupella/engine.py` | 4.0 | `HARMLESS_FLAT` (Retired!) | Final `0.12.0` SWATH lib (`df=2/4/8`: `-1.52%` / `0` / `-1.42%`; `0.5.0` was `-8.12%/-7.37%`) and pre-final `v0.12.0-dev` SWATH lib-free (`-1.18%` / `0` / `-0.57%`): flat `<= 1.52%`. |
+| `_TREES`, `_STEP`, `_DEPTH`, `_SHARE`, `_LEAF`, `_SHRINK` | `src/cupella/evidence.py` | 100 / 0.3 / 4 / 0.2 / 40 / 10.0 | `HARMLESS_FLAT` | 0.5x/2x sweep across SWATH, *E. coli* lib, and *E. coli* lib-free: max change `<= 1.71%` precursors. |
+| `kSteps = 64`, `penalty` clamp `[1e-6, 1e8]`, Newton `promise < 1e-4` | `src/cupella/_core/evidence_core.hpp` | 64 / `[1e-6, 1e8]` / `1e-4` | `INFRA/GUARD` / `HARMLESS_FLAT` | 64-bin random-walk table with exact empirical-Bayes precision and row-order-invariant all-row radix edges (`kSample` and `kFew` retired). |
+| `_MOST_TURNS = 10`, monotone growth `1.005` | `src/cupella/engine.py` | 10 / 1.005 | `INFRA/GUARD` | Stops inner Judge refinement on the first `< +0.5%` step; `converged` logged in diagnostics. |

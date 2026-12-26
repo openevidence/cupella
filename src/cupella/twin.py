@@ -293,3 +293,68 @@ def ref_protein_prior(
         lo = math.log(max(1e-300, there)) - ln
         out.append(max(-limit, min(limit, lo)))
     return out, rate, law
+
+
+def ref_evidence(x: np.ndarray, right: np.ndarray, n_steps: int = 64) -> tuple[np.ndarray, float]:
+    """Log odds of every row that it is a right match by the evidence of its columns, and the penalty on the weights of the columns.
+
+    A column is cut into steps of equal weight, right and chance rows weighing one half each. A row of step k is right with log odds
+    start + r[k], r being a random walk whose variance is learned by expectation maximization with a normal law around the likeliest
+    walk; missing values have a ratio of their own. A logistic regression weighs the standardized tables; its penalty is the number
+    of weights that the rows determine over the sum of their squares."""
+    right = np.asarray(right, dtype=bool)
+    n1, n0 = int(right.sum()), int((~right).sum())
+    start, one = math.log(n1 / n0), (n0 / (n0 + n1), n1 / (n0 + n1))
+    tables = []
+    for v in np.asarray(x, dtype=np.float32).T:
+        seen = np.isfinite(v)
+        weight = np.where(right, 0.5 / max(1, int((seen & right).sum())), 0.5 / max(1, int((seen & ~right).sum())))
+        edges, since = [], 0.0
+        for value in np.unique(v[seen])[:-1]:
+            since += float(weight[seen & (v == value)].sum())
+            if since >= 1.0 / n_steps * (1.0 - 1e-9) and len(edges) < n_steps - 1:
+                edges.append(value)
+                since = 0.0
+        step = np.array([sum(value > e for e in edges) if ok else -1 for value, ok in zip(v, seen)])
+        size = len(edges) + 1
+        ones, rows = (np.array([float((keep & (step == k)).sum()) for k in range(size)]) for keep in (right, right | ~right))
+        r, rough, links = np.zeros(size), 1.0, np.diff(np.eye(size), axis=0)
+        for _ in range(100):
+            for _ in range(50):
+                p = 1.0 / (1.0 + np.exp(-(start + r)))
+                H = np.diag(rows * p * (1.0 - p) + 1e-9) + links.T @ links / rough
+                move = np.linalg.solve(H, ones - rows * p - links.T @ (links @ r) / rough)
+                r = r + move * min(1.0, 2.0 / max(1e-300, float(np.abs(move).max())))
+                if float(np.abs(move).max()) < 1e-6:
+                    break
+            inverse = np.linalg.inv(H)
+            if size < 2:
+                break
+            better = float(np.clip((((links @ r) ** 2).sum() + np.trace(links @ inverse @ links.T)) / (size - 1), 1e-9, 100.0))
+            moved, rough = abs(math.log(better / rough)), better
+            if moved < 1e-3:
+                break
+        c1, c0 = float((right & ~seen).sum()), float((~right & ~seen).sum())
+        z = np.where(step < 0, math.log((c1 + one[1]) / (c0 + one[0])) - start, r[np.maximum(step, 0)])
+        if z.std() > 1e-6:
+            tables.append((z - z.mean()) / z.std())
+    if not tables:
+        return np.full(right.size, start), 0.0
+    Z = np.column_stack([*tables, np.ones(right.size)])
+    size = Z.shape[1] - 1
+    w, penalty = np.append(np.zeros(size), start), float(size)
+    for _ in range(200):
+        ridge = np.append(np.full(size, penalty), 0.0)
+        for _ in range(100):
+            p = 1.0 / (1.0 + np.exp(-(Z @ w)))
+            H = (Z * (p * (1.0 - p))[:, None]).T @ Z + np.diag(ridge)
+            move = np.linalg.solve(H, Z.T @ (right - p) - ridge * w)
+            w = w + move * min(1.0, 5.0 / max(1e-12, float(np.abs(Z @ move).max())))
+            if float(np.abs(Z @ move).max()) < 1e-9:
+                break
+        denom = float(w[:size] @ w[:size])
+        better = 1e8 if denom <= 0.0 else min(1e8, max(1e-6, max(1e-3, size - penalty * float(np.trace(np.linalg.inv(H)[:size, :size]))) / denom))
+        moved, penalty = abs(math.log(better / penalty)), better
+        if moved < 1e-9:
+            break
+    return Z @ w, penalty

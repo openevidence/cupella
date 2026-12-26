@@ -77,15 +77,14 @@ def test_tail_half_min_caps_gross_outliers() -> None:
     assert rm.tail_half_min < 10.0
 
 
-def test_empty_result_emits_hgb_cap_hit_false() -> None:
+def test_empty_result_emits_cap_hit_false() -> None:
     res = engine._empty_result("dia", [{"run_id": "r1", "file": "r1.mzML", "mode": "dia", "n_spectra": 0}], {})
-    assert res.diagnostics.get("hgb_cap_hit") is False
     assert res.diagnostics.get("cap_hit") is False
 
 
 def test_dual_seed_union_deduplicates_by_entity_key() -> None:
     # Build a synthetic dataset with 2 peaks per entity where base_score and alt_base_score
-    # pick opposite peaks for 40% of true positive entities, and confirm zero duplicate entities enter HGB pos_idx.
+    # pick opposite peaks for 40% of true positive entities, and confirm that no entity is taken twice for right.
     rng = np.random.default_rng(23)
     n_pairs = 600
     m = 3
@@ -112,12 +111,11 @@ def test_dual_seed_union_deduplicates_by_entity_key() -> None:
     X[ist & (pid < 350), :6] += 3.5
     _, _, _, diag = engine._dia_group_cv_rescore_and_pick(
         X, np.zeros(n_rows, np.float32), [f"f{i}" for i in range(16)], np.zeros(n_rows, bool),
-        base_s, ist, pid, ek, pr, np.zeros(n_rows, np.int32),
+        base_s, ist, pid, ek, pr,
         rng.uniform(5, 60, n_rows), np.full(n_rows, 4.0),
         rng.uniform(0, 50, n_pairs), np.zeros((n_pairs, 1)),
-        [(0, 70)], [engine._DiaRTModel(None, 1.0, False)], [4.0], m, 2,
-        n_folds=3, n_iters=1, cv_group_id=pid.astype(np.uint64), decoy_rank=dr,
-        max_fit_neg=0, alt_base_score=alt_s, alt_delta_rank_peak=np.zeros(n_rows, np.float32),
+        (0, 70), engine._DiaRTModel(None, 1.0, False), 4.0, m, 2,
+        n_folds=3, cv_group_id=pid.astype(np.uint64), alt_base_score=alt_s, alt_delta_rank_peak=np.zeros(n_rows, np.float32),
     )
     # Each training fold has at most 2/3 * 350 ~= 233 unique positive target entities (<= 250 with tiny noise)
     assert max(diag["fold_pos_counts"]) <= 260, diag["fold_pos_counts"]
