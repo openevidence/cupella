@@ -1,12 +1,25 @@
-# CUPELLA `0.17.0` Constant Audit (`C3`)
+# CUPELLA `0.18.0` Constant & Cliff Audit (`C3`)
 
-- **Version:** `0.17.0`
-- **Frozen `HEAD:src`:** `c5b4d69394569552e2b660ca8b3ea4479e3f1014`
-- **Frozen `src_sha256`:** `fd5524a9b38bc3b7321cb3e68f3800b34f7b216828ffe174523a300b595929b4`
-- **Source Inventory:** `51` files under `src/` (`19` Python modules, `32` C++20 `_core` headers/sources).
-- **Exact Python AST Uppercase Constant Counts (`19` Python files):**
-  - Per-file unique names (simple `ast.Name` targets): **`94` module-level / `97` all-scope** (`97` AST assignment occurrences; globally distinct across files: **`88` module-level / `91` all-scope**).
-  - Including tuple-unpacked targets: **`112` module-level / `115` all-scope** (`115` total AST assignment occurrences).
+- **Frozen `HEAD:src`:** `22c90395e9f068c2a4e14eff8f63469a064f8903` (`53` files under `src/`: `21` Python modules, `32` C++20 `_core` headers/sources)
+- **Frozen `src_sha256`:** `74abcb0c4da149492fe3ff8eb33a95418ef9d8d5cc6936d360310b3d1a9787dc`
+- **Live AST Inventory (`src/cupella/*.py`, `21` Python modules):**
+  - Per-file unique names (simple `ast.Name` targets): **`109` module-level / `112` all-scope** (`112` AST assignment occurrences; globally distinct across files: **`103` module-level / `106` all-scope**).
+  - Including tuple-unpacked targets: **`127` module-level / `130` all-scope occurrences**.
+- **Open CLIFF count:** **`0` new open cliffs in `0.18.0`** (`1` pre-existing sparse-TMT guard retained at `src/cupella/isobaric.py:38` from `0.15.0`; `src/cupella/_core/` is 100% unchanged from `0.17.0`).
+
+## New & Updated Constants Audited in `0.18.0`
+
+| Constant / Rule | Location | Classification | Derivation & Invariance Proof |
+|---|---|---|---|
+| `MAGIC`, `VERSION = 1`, `HEADER_LENGTH = 64`, `CODEC_*`, `ESCAPE = 255` | `src/cupella/_pbx.py:34` | `INFRA/SPEC` | Exact PBX1 v1 binary wire format specification constants; immutable protocol identifiers. |
+| `FRONT_READ = 256 * 1024` | `src/cupella/_pbx.py:42` | `INFRA/IO` | Prefetch buffer size for initial header+directory read; output is `0.0`-ULP invariant to prefetch size. |
+| `_RFC1951_MAX_RATIO = 1032`, `_RFC1951_SLACK_BYTES = 258` | `src/cupella/_pbx.py:44` | `DERIVED` | Exact mathematical maximum expansion bound of RFC 1951 DEFLATE (258 bytes per 2-bit match symbol = `1,032×`); rejects deflate-bomb headers before allocation without magic caps. |
+| `_LARGE_N_PAIRWISE_LIMIT = 64` | `src/cupella/quant.py:510` | `INFRA/SCALE` | Honest `O(N^2)` vs `O(N)` memory/runtime scaling switch for large single-cell proteomics `.pbx` cohorts (`480..10,000+` cells). |
+| L1 median-polish `max_iter = 200`, `tol = 1e-6` | `src/cupella/quant.py:563`, `:575` | `HARMLESS_FLAT` | Monotone convex L1 alternating-median stopping tolerance (`<= 1e-6 log2`, `~0.00007%` intensity); converges in 57–65 steps on both real proteomics canaries well below the 200-step safety bound. |
+| `_solve_trigamma_inverse` asymptotics (`1e7`, `1e-7`), Newton (`30` steps, `1e-12` tol, `5.0` log-step clamp) | `src/cupella/quant.py:885`, `:890` | `DERIVED` | Smyth (2004) Appendix exact Newton solver for `psi_1(d0/2) = y`; relative error `<= 1.6e-9` across `[1e-9, 1e9]`. |
+| Smyth EB min-features (`< 3`) & test df floors (`na >= 2`, `nb >= 2`, `df_ols >= 2.0`) | `src/cupella/quant.py:914`, `:1100` | `DERIVED` | Minimum degrees of freedom required for finite sample variance (`n >= 2`), residual variance with `>= 2` df (`df_ols >= 2`), and non-degenerate empirical-Bayes variance-of-log-variance (`>= 3` features). |
+
+---
 
 ## New Infrastructure & Runtime Constants Audited in `0.17.0` (`0` Statistical / Heuristic Constants Added!)
 
@@ -33,10 +46,10 @@
 | `-87.3f` `fast_exp_neg` underflow guard | `src/cupella/_core/spec_attn.hpp:231` | `DERIVED` | Exact IEEE-754 `float32` `exp(-x)` subnormal boundary (`ln(FLT_MIN)`). |
 | `epochs = 12`, `top_lr = 2e-3`, `wd = 1e-4`, loss weights `0.3 / 0.5 / 0.5` | `src/cupella/_core/spec_attn.hpp:1246` | `INFRA/OPT` | Self-attention training schedule & multi-task fragment-intensity loss; held-out validation gates acceptance (`>= 400` train / `>= 60` val peptides, `alpha_star > 1e-3`, `blend_loss + 2e-4 < ref_loss`). |
 | `kBucketShift = 13` (`1/32 Da` tiles) | `src/cupella/_core/candidate_tiles.hpp:179` | `INFRA/TILE` | Bit-exact fragment m/z indexing bucket width (`memcmp == 0` vs `1/16 Da`, faster DDA lookup). |
-| `k = min(n, max(3, (n // 2) + 1))` | `src/cupella/quant.py:468` | `DERIVED` | Zero-constant Rousseeuw–Leroy shortest-half (exact 50% breakdown point; immune to 30% tight spike-in `0.3469 -> 0.0659` log2 vs `0.15.0` `np.median`; breaks down above 50% shifted features at `~2.4–2.5` log2). |
-| `nu0 = 2.0` (EB dispersion shrinkage) | `src/cupella/quant.py:573` | `PRIOR_STRENGTH` | Frustrated-cycle error: `0.5x (1.0) -> 0.07424`, `1x (2.0) -> 0.03963`, `2x (4.0) -> 0.01522`; eliminates `n=1` outlier explosion (`0.3709 -> 0.0161`). |
-| `n_irls = 12` (Huber IRLS iterations) | `src/cupella/quant.py:583` | `CONVERGENCE_BUDGET` | Frustrated-cycle error: `0.5x (6) -> 0.24161`, `1x (12) -> 0.03963`, `2x (24) -> 0.00803`. |
-| `max(1e-3 * max(1.0, sig_pool), ...)` Huber residual floor | `src/cupella/quant.py:604` | `HARMLESS_FLAT` | Numeric guard preventing division by zero on exact-zero residuals (acts as an absolute `1e-3 log2` floor when pooled spread `< 1`, scaling linearly above `1`). |
+| `k = min(n, max(3, (n // 2) + 1))` | `src/cupella/quant.py:471` | `DERIVED` | Zero-constant Rousseeuw–Leroy shortest-half (exact 50% breakdown point; immune to 30% tight spike-in `0.3469 -> 0.0659` log2 vs `0.15.0` `np.median`; breaks down above 50% shifted features at `~2.4–2.5` log2). |
+| `nu0 = 2.0` (EB dispersion shrinkage) | `src/cupella/quant.py:675` | `PRIOR_STRENGTH` | Frustrated-cycle error: `0.5x (1.0) -> 0.07424`, `1x (2.0) -> 0.03963`, `2x (4.0) -> 0.01522`; eliminates `n=1` outlier explosion (`0.3709 -> 0.0161`). |
+| `n_irls = 12` (Huber IRLS iterations) | `src/cupella/quant.py:685` | `CONVERGENCE_BUDGET` | Frustrated-cycle error: `0.5x (6) -> 0.24161`, `1x (12) -> 0.03963`, `2x (24) -> 0.00803`. |
+| `max(1e-3 * max(1.0, sig_pool), ...)` Huber residual floor | `src/cupella/quant.py:706` | `HARMLESS_FLAT` | Numeric guard preventing division by zero on exact-zero residuals (acts as an absolute `1e-3 log2` floor when pooled spread `< 1`, scaling linearly above `1`). |
 | `q99 >= 4.0`, `fit_b.gain > fit_a.gain + 1e-3` | `src/cupella/_core/target_law.hpp:70` | `DERIVED` | Smooth strictly out-of-fold $C^1$ upper-99%-quantile log-tail compression (`< 1%` outlier breakdown point) and dual-start Fisher-scoring likelihood selector. |
 | `w_p = weight[p] * weight[p]` | `src/cupella/_core/protein_core.hpp:301` | `DERIVED` | Replaces retired `weight >= 0.5` step cliff from `0.15.0` (verified continuous in `tests/test_robustness_and_calibration.py`; lowers 5-seed PG flip rate on 3/3 cohorts). |
 | `fit_weights` `[-12.0, 6.0]` | `src/cupella/ptm.py:92` | `DERIVED` | Strictly positive log-parameter box bounds for ungrouped PTM fragment weights (`w = exp(theta) > 0`). |

@@ -9,17 +9,43 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import __version__, search
+from ._pbx import PbxError
+
+from . import (
+    __version__,
+    delayed_normalize_runs,
+    pbx_differential_abundance,
+    pbx_qc_summary,
+    search,
+)
 
 
 def _atomic_write_json(path: Path, payload: dict) -> None:
     if path.is_symlink():
         raise ValueError(f"Refusing to overwrite symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, allow_nan=False)
             f.write("\n")
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_write_tsv(path: Path, df) -> None:
+    if path.is_symlink():
+        raise ValueError(f"Refusing to overwrite symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            df.to_csv(f, sep="\t", index=False, na_rep="")
         os.replace(tmp, path)
     except Exception:
         try:
@@ -54,7 +80,51 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--save-library", default=None, help="Export the self-trained (or loaded) DIA spectral library to a reusable TSV file")
     sp.add_argument("--all-rows", action="store_true", help="Write all unfiltered rows to psms.tsv and peptides.tsv (default filters to q <= max(fdr, 0.05))")
 
+    np_sp = sub.add_parser("normalize", help="Normalize a proteomics .pbx matrix via shortest-half EB cross-run normalization")
+    np_sp.add_argument("pbx", help="Input .pbx file path or HTTP(S) Range URL")
+    np_sp.add_argument("--out", required=True, help="Output normalized log2 protein matrix TSV path")
+    np_sp.add_argument("--shifts", default=None, help="Optional output JSON path for per-sample log2 shifts")
+    np_sp.add_argument("--allow-non-proteomics", action="store_true", help="Allow .pbx files whose meta.modality != 'proteomics'")
+
+    qc_sp = sub.add_parser("qc", help="Compute missingness-aware proteomics QC summary for a .pbx file or URL")
+    qc_sp.add_argument("pbx", help="Input .pbx file path or HTTP(S) Range URL")
+    qc_sp.add_argument("--out", default=None, help="Optional output JSON path (prints to stdout when omitted)")
+    qc_sp.add_argument("--allow-non-proteomics", action="store_true", help="Allow .pbx files whose meta.modality != 'proteomics'")
+
+    df_sp = sub.add_parser("diff", help="Run empirical-Bayes moderated differential abundance on a proteomics .pbx file")
+    df_sp.add_argument("pbx", help="Input .pbx file path or HTTP(S) Range URL")
+    df_sp.add_argument("--group-col", default="cell_type", help="obs column defining groups (default: cell_type)")
+    df_sp.add_argument("--group-a", default=None, help="First group label (default: largest group)")
+    df_sp.add_argument("--group-b", default=None, help="Reference group label (default: second largest group)")
+    df_sp.add_argument("--no-normalize", action="store_true", help="Skip delayed_normalize_runs before testing")
+    df_sp.add_argument("--within-run", action="store_true", help="Stratify contrasts within cell/run instrument runs")
+    df_sp.add_argument("--out", required=True, help="Output differential abundance TSV path")
+    df_sp.add_argument("--allow-non-proteomics", action="store_true", help="Allow .pbx files whose meta.modality != 'proteomics'")
+
+    pbx_sp = sub.add_parser("pbx", help="Panbiota .pbx proteomics ingestion subcommands (qc, normalize, diff)")
+    pbx_sub = pbx_sp.add_subparsers(dest="pbx_cmd", required=True)
+    p_qc = pbx_sub.add_parser("qc", help="Compute missingness-aware proteomics QC summary for a .pbx file or URL")
+    p_qc.add_argument("pbx", help="Input .pbx file path or HTTP(S) Range URL")
+    p_qc.add_argument("--out", default=None, help="Optional output JSON path")
+    p_qc.add_argument("--allow-non-proteomics", action="store_true")
+    p_np = pbx_sub.add_parser("normalize", help="Normalize a proteomics .pbx matrix")
+    p_np.add_argument("pbx", help="Input .pbx file path or HTTP(S) Range URL")
+    p_np.add_argument("--out", required=True)
+    p_np.add_argument("--shifts", default=None)
+    p_np.add_argument("--allow-non-proteomics", action="store_true")
+    p_df = pbx_sub.add_parser("diff", help="Run empirical-Bayes moderated differential abundance on a .pbx file")
+    p_df.add_argument("pbx", help="Input .pbx file path or HTTP(S) Range URL")
+    p_df.add_argument("--group-col", default="cell_type")
+    p_df.add_argument("--group-a", default=None)
+    p_df.add_argument("--group-b", default=None)
+    p_df.add_argument("--no-normalize", action="store_true")
+    p_df.add_argument("--within-run", action="store_true")
+    p_df.add_argument("--out", required=True)
+    p_df.add_argument("--allow-non-proteomics", action="store_true")
+
     args = ap.parse_args(argv)
+    if args.cmd == "pbx":
+        args.cmd = args.pbx_cmd
     if args.cmd == "search":
         try:
             res = search(
@@ -77,10 +147,57 @@ def main(argv: list[str] | None = None) -> int:
                 exported = res.export_own_library(args.save_library)
                 res.diagnostics["saved_library_path"] = str(exported)
                 _atomic_write_json(out_dir / "diagnostics.json", res.diagnostics)
-        except (FileNotFoundError, ValueError, RuntimeError, OSError) as exc:
+        except (PbxError, FileNotFoundError, ValueError, RuntimeError, OSError) as exc:
             sys.stderr.write(f"cupella error: {exc}\n")
             return 2
         return 0
+
+    if args.cmd == "normalize":
+        try:
+            norm_df, shifts = delayed_normalize_runs(
+                args.pbx,
+                require_proteomics=not args.allow_non_proteomics,
+            )
+            _atomic_write_tsv(Path(args.out), norm_df.reset_index())
+            if args.shifts:
+                _atomic_write_json(Path(args.shifts), shifts)
+        except (PbxError, FileNotFoundError, ValueError, RuntimeError, OSError) as exc:
+            sys.stderr.write(f"cupella error: {exc}\n")
+            return 2
+        return 0
+
+    if args.cmd == "qc":
+        try:
+            summary = pbx_qc_summary(
+                args.pbx,
+                require_proteomics=not args.allow_non_proteomics,
+            )
+            if args.out:
+                _atomic_write_json(Path(args.out), summary)
+            else:
+                sys.stdout.write(json.dumps(summary, indent=2, allow_nan=False) + "\n")
+        except (PbxError, FileNotFoundError, ValueError, RuntimeError, OSError) as exc:
+            sys.stderr.write(f"cupella error: {exc}\n")
+            return 2
+        return 0
+
+    if args.cmd == "diff":
+        try:
+            diff_df = pbx_differential_abundance(
+                args.pbx,
+                group_col=args.group_col,
+                group_a=args.group_a,
+                group_b=args.group_b,
+                normalize=not args.no_normalize,
+                within_run=args.within_run,
+                require_proteomics=not args.allow_non_proteomics,
+            )
+            _atomic_write_tsv(Path(args.out), diff_df.reset_index())
+        except (PbxError, FileNotFoundError, ValueError, RuntimeError, OSError) as exc:
+            sys.stderr.write(f"cupella error: {exc}\n")
+            return 2
+        return 0
+
     return 2
 
 

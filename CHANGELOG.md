@@ -2,6 +2,14 @@
 
 All notable changes to CUPELLA are documented in this file.
 
+## [0.18.0] - 2026-12-29
+
+### Added
+- **Zero-dependency Panbiota `.pbx` (`PBX1` v1) reader (`src/cupella/_pbx.py`):** Native stdlib `zlib` + `numpy` reader supporting local paths and HTTP(S) Range URLs with transparent Zstandard cell-chunk / deflate-raw gene-shard fallback, strict `header_length == 64` and header/directory/block/shard CRC-32 checks, file-length and `nnz <= rows * n_minor` bounds plus exact RFC-1951 (`<= 1,032×`) and structural raw-size bounds across all 3 codecs (`0`, `1`, `2`), streaming chunk assembly with zero untrusted `total_nnz` pre-allocation, strict within-row monotonic CSR index enforcement, `PbxError` wrapping for all malformed directory/dictionary/provenance JSON, HTTP `206 Partial Content` enforcement, category-code bounds checking, and stripping of held-back legacy blocks (`cell/pseudotime`, `flow`, `branch`, `fates`, `fate_entropy`, `cyclic_phase`, `growth_rate`, `rheon_*`, `meta.tools.rheon`).
+- **Missingness-native proteomics `.pbx` I/O & cross-panel alignment (`src/cupella/pbx_io.py`):** `read_pbx()` and `CupellaPbxData.to_result()` strictly preserve absent CSR entries as `NaN` (never `0.0`), validate non-zero header dimensions against `counts`/metadata blocks before dense allocation, guarantee collision-free single-file label disambiguation, honor `cell_mask`, and index by UniProt `gene/id`. `combine_pbx()` aligns multiple `.pbx` panels strictly by `gene/id`, refusing ambiguous duplicate feature IDs with `PbxError` and namespacing colliding `obs["run"]` labels across panels.
+- **Large-`N` monotone normalization, per-arm Smyth EB Welch calibration, QC & CLI (`src/cupella/quant.py`, `src/cupella/cli.py`, `src/cupella/__init__.py`):** `delayed_normalize_runs()` uses monotone-convergent L1 median-polish (`max_delta <= 1e-6`) followed by a single final Rousseeuw-Leroy shortest-half mode pass above 64 columns; `pbx_differential_abundance()` fits independent per-arm Smyth (2004) empirical-Bayes priors for exact heteroscedastic Welch-Satterthwaite calibration and role-swap antisymmetry, accepts explicit `runs=` labels, and raises `ValueError` if `within_run=True` lacks run labels; CLI subcommands `cupella pbx {qc,normalize,diff}` catch `PbxError` cleanly with exit code `2`.
+- **Zero changes to C++20 `_core/` or MS search engines:** `0` diffs on `src/cupella/_core/` and MS search modules vs `0.17.0`; `0`-diff verified live on `dia_entrap_ecoli_sanity` (`AIF_Ecoli_01.mzML + ecoli_entrap.fasta`: `13,204` all-target 1% precursors, `1,601` PGs) and `dda_entrap_ecoli_sanity` (`pxd028735_dda_ecoli_01.mzML + ecoli_entrap_foreign.fasta`: `46,316` all-target 1% PSMs).
+
 ## [0.17.0] - 2026-12-29
 
 ### Added

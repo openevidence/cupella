@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from collections import deque
 import math
+import os
 import warnings
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 import pandas as pd
+
+from ._pbx import PbxReader, is_pbx_source
 
 
 def _log2sumexp(vals: np.ndarray) -> float:
@@ -501,17 +504,116 @@ def _shortest_interval_mode_1d(vals: np.ndarray) -> float:
     return _shortest_interval_mode_stats_1d(vals)[0]
 
 
-def delayed_normalize_runs(prot_log2: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, float]]:
+# Runtime/memory scaling limit for the exact O(N^2) pairwise dense-IRLS graph:
+# above 64 columns (e.g. single-cell proteomics .pbx cohorts with 480..10,000+ cells),
+# use the O(N) iterative reference-anchored shortest-half mode solver to avoid O(N^2) memory blowup.
+_LARGE_N_PAIRWISE_LIMIT = 64
+
+
+def _coerce_log2_dataframe(
+    source: Any,
+    *,
+    require_proteomics: bool = True,
+) -> tuple[pd.DataFrame, Any | None]:
+    """Resolve a DataFrame, 2D ndarray, CupellaPbxData, PbxReader, or .pbx path/URL to log2 DataFrame."""
+    from .pbx_io import CupellaPbxData, read_pbx
+
+    if isinstance(source, CupellaPbxData) or is_pbx_source(source):
+        pbx = read_pbx(source, log2=True, require_proteomics=require_proteomics)
+        return pbx.protein_matrix, pbx
+    if isinstance(source, pd.DataFrame):
+        return source, None
+    if isinstance(source, np.ndarray):
+        arr = np.asarray(source, dtype=np.float64)
+        if arr.ndim != 2:
+            raise ValueError(f"Expected a 2D protein-by-sample matrix, got shape {arr.shape}")
+        df = pd.DataFrame(
+            arr,
+            index=pd.Index([f"protein_{i}" for i in range(arr.shape[0])], name="protein_group"),
+            columns=pd.Index([f"sample_{j}" for j in range(arr.shape[1])], name="sample"),
+        )
+        return df, None
+    raise TypeError(
+        f"Expected a pandas DataFrame, 2D ndarray, CupellaPbxData, PbxReader, or .pbx path/URL; got {type(source).__name__}"
+    )
+
+
+def _delayed_normalize_large_n(
+    prot_log2: pd.DataFrame,
+    M: np.ndarray,
+) -> tuple[pd.DataFrame, dict[str, float]]:
+    """O(N * P) column-permutation-invariant normalization for large cohorts (> _LARGE_N_PAIRWISE_LIMIT).
+
+    Runs monotone-convergent L1 median-polish (alternating exact row-wise and column-wise
+    ``nanmedian`` updates on proteins observed in >= 2 columns until ``max_delta <= 1e-6``)
+    followed by a single final Rousseeuw-Leroy 50%-breakdown shortest-half mode pass against
+    the converged protein reference so asymmetric one-sided DE stays unshifted without limit cycles.
+    """
+    n_runs = M.shape[1]
+    obs = np.isfinite(M)
+    row_counts = obs.sum(axis=1)
+    shared = row_counts >= 2
+    shifts = np.zeros(n_runs, dtype=np.float64)
+    if not shared.any():
+        return prot_log2.copy(), {c: 0.0 for c in prot_log2.columns}
+
+    M_sh = M[shared]
+    obs_sh = obs[shared]
+    ref = np.zeros(M_sh.shape[0], dtype=np.float64)
+    for _ in range(200):
+        adj = M_sh - shifts[None, :]
+        ref = np.nanmedian(adj, axis=1)
+        resid = M_sh - ref[:, None]
+        with np.errstate(all="ignore"):
+            col_med = np.nanmedian(resid, axis=0)
+        new_shifts = np.where(np.isfinite(col_med), col_med, 0.0)
+        xs = np.sort(new_shifts)
+        med_s = 0.5 * float(xs[(n_runs - 1) // 2] + xs[n_runs // 2])
+        new_shifts -= med_s
+        max_delta = float(np.max(np.abs(new_shifts - shifts)))
+        shifts = new_shifts
+        if max_delta <= 1e-6:
+            break
+
+    # Final single Rousseeuw-Leroy shortest-half mode refinement against the converged reference
+    ref = np.nanmedian(M_sh - shifts[None, :], axis=1)
+    ref_fin = np.isfinite(ref)
+    final_shifts = np.zeros(n_runs, dtype=np.float64)
+    for j in range(n_runs):
+        valid = obs_sh[:, j] & ref_fin
+        if valid.any():
+            with np.errstate(over="ignore", invalid="ignore"):
+                diff = M_sh[valid, j] - ref[valid]
+            m_j = _shortest_interval_mode_1d(diff)
+            if math.isfinite(m_j):
+                final_shifts[j] = m_j
+    xs = np.sort(final_shifts)
+    final_shifts -= 0.5 * float(xs[(n_runs - 1) // 2] + xs[n_runs // 2])
+
+    out = pd.DataFrame(M - final_shifts[None, :], index=prot_log2.index, columns=prot_log2.columns)
+    return out, {c: float(s) for c, s in zip(prot_log2.columns, final_shifts.tolist())}
+
+
+def delayed_normalize_runs(
+    prot_log2: pd.DataFrame | np.ndarray | str | os.PathLike[str] | PbxReader | Any,
+    *,
+    require_proteomics: bool = True,
+) -> tuple[pd.DataFrame, dict[str, float]]:
     """Pairwise shortest-interval-mode cross-run normalization with empirical-Bayes Fisher weights & Huber IRLS.
 
-    Shrinks each edge's per-feature dispersion estimate toward the component's pooled dispersion using
-    `df = max(0, k - 1)` degrees of freedom (preventing low-overlap `n = 1..3` edges from exploding in
-    weight), orders connected components and edges canonically by column content bytes (0.0-ULP exact
-    run-permutation invariance), and down-weights inconsistent cycle edges via symmetric-median MAD Huber IRLS.
+    Accepts a log2 ``pd.DataFrame`` (proteins x samples, missing = ``NaN``), a 2D ``np.ndarray``,
+    or directly a Panbiota ``.pbx`` file path, HTTP(S) Range URL, ``PbxReader``, or ``CupellaPbxData``.
+    For ``n_runs <= 64``, solves the exact pairwise shortest-half mode + EB Fisher + Huber IRLS graph
+    with 0.0-ULP column-permutation invariance; for larger cohorts (``n_runs > 64``), uses the O(N)
+    iterative reference-anchored shortest-half mode scaling path.
     """
-    if prot_log2.empty or prot_log2.shape[1] <= 1:
-        return prot_log2.copy(), {c: 0.0 for c in prot_log2.columns}
-    M = prot_log2.to_numpy(dtype=np.float64)
+    prot_df, _ = _coerce_log2_dataframe(prot_log2, require_proteomics=require_proteomics)
+    if prot_df.empty or prot_df.shape[1] <= 1:
+        return prot_df.copy(), {c: 0.0 for c in prot_df.columns}
+    M = prot_df.to_numpy(dtype=np.float64)
+    if M.shape[1] > _LARGE_N_PAIRWISE_LIMIT:
+        return _delayed_normalize_large_n(prot_df, M)
+    prot_log2 = prot_df
     n_runs = M.shape[1]
     obs = np.isfinite(M)
     adj: list[list[tuple[int, float, int, int, float]]] = [[] for _ in range(n_runs)]
@@ -698,3 +800,430 @@ def build_anndata(
         },
     )
     return adata
+
+
+def _summary_stats_1d(arr: np.ndarray) -> dict[str, float | int | None]:
+    if arr.size == 0:
+        return {"min": None, "median": None, "mean": None, "max": None}
+    return {
+        "min": int(np.min(arr)),
+        "median": float(np.median(arr)),
+        "mean": float(np.mean(arr)),
+        "max": int(np.max(arr)),
+    }
+
+
+def pbx_qc_summary(
+    source: pd.DataFrame | np.ndarray | str | os.PathLike[str] | PbxReader | Any,
+    *,
+    require_proteomics: bool = True,
+) -> dict[str, Any]:
+    """Compute proteomics matrix QC summary from a ``.pbx`` file/URL or log2 ``DataFrame``.
+
+    Missing entries are strictly counted as ``NaN`` (not measured), never as zeros.
+    Returns a plain JSON-serializable dictionary.
+    """
+    prot_df, pbx = _coerce_log2_dataframe(source, require_proteomics=require_proteomics)
+    M = prot_df.to_numpy(dtype=np.float64, copy=False)
+    n_proteins, n_samples = int(M.shape[0]), int(M.shape[1])
+    obs = np.isfinite(M)
+    n_observed = int(obs.sum())
+    total_entries = n_proteins * n_samples
+    n_missing = int(total_entries - n_observed)
+    completeness = float(n_observed / total_entries) if total_entries > 0 else 0.0
+
+    prot_per_sample = obs.sum(axis=0)
+    samp_per_prot = obs.sum(axis=1)
+    fin_vals = M[obs]
+    if fin_vals.size > 0:
+        qs = np.quantile(fin_vals, [0.05, 0.25, 0.50, 0.75, 0.95])
+        quantiles: dict[str, float | None] = {
+            "p05": float(qs[0]),
+            "p25": float(qs[1]),
+            "p50": float(qs[2]),
+            "p75": float(qs[3]),
+            "p95": float(qs[4]),
+        }
+    else:
+        quantiles = {"p05": None, "p25": None, "p50": None, "p75": None, "p95": None}
+
+    n_runs: int | None = None
+    n_cell_types: int | None = None
+    cell_type_counts: dict[str, int] = {}
+    meta_out: dict[str, Any] = {}
+    if pbx is not None:
+        meta_out = dict(pbx.meta)
+        if "run" in pbx.obs.columns:
+            n_runs = int(pbx.obs["run"].nunique(dropna=True))
+        if "cell_type" in pbx.obs.columns:
+            vc = pbx.obs["cell_type"].astype(str).value_counts()
+            n_cell_types = int(len(vc))
+            cell_type_counts = {str(k): int(v) for k, v in vc.items()}
+
+    return {
+        "n_proteins": n_proteins,
+        "n_samples": n_samples,
+        "n_observed": n_observed,
+        "n_missing": n_missing,
+        "completeness": completeness,
+        "missing_fraction": float(1.0 - completeness),
+        "proteins_per_sample": _summary_stats_1d(prot_per_sample),
+        "samples_per_protein": _summary_stats_1d(samp_per_prot),
+        "intensity_quantiles_log2": quantiles,
+        "n_runs": n_runs,
+        "n_cell_types": n_cell_types,
+        "cell_type_counts": cell_type_counts,
+        "meta": meta_out,
+    }
+
+
+def _solve_trigamma_inverse(target: float) -> float:
+    """Solve ``polygamma(1, y) == target`` for ``y > 0`` via bracketed Newton's method."""
+    from scipy import special
+    if not math.isfinite(target) or target <= 0.0:
+        return math.inf
+    if target > 1e7:
+        return 1.0 / math.sqrt(target)
+    if target < 1e-7:
+        return 1.0 / target
+    y = 0.5 + 1.0 / target if target < 1.0 else 1.0 / math.sqrt(target)
+    for _ in range(30):
+        g = float(special.polygamma(1, y)) - target
+        if abs(g) <= 1e-12 * max(1.0, target):
+            break
+        dg = float(special.polygamma(2, y))
+        if dg == 0.0 or not math.isfinite(dg):
+            break
+        # Newton step in log(y) keeps y strictly positive and monotone-convergent
+        step = g / (y * dg)
+        log_y = math.log(y) - max(-5.0, min(5.0, step))
+        y_new = math.exp(log_y)
+        if abs(y_new - y) <= 1e-12 * max(1.0, y):
+            y = y_new
+            break
+        y = y_new
+    return y
+
+
+def _fit_f_dist_smyth(s2: np.ndarray, df: np.ndarray) -> tuple[float, float]:
+    """Smyth (2004) empirical-Bayes moment estimator for scaled inverse-chi-square variance prior."""
+    from scipy import special
+    valid = np.isfinite(s2) & (s2 > 0.0) & np.isfinite(df) & (df >= 1.0)
+    s2_v = s2[valid]
+    df_v = df[valid]
+    if s2_v.size < 3:
+        s0_2 = float(np.median(s2_v)) if s2_v.size > 0 else 1.0
+        return 0.0, s0_2
+    half_df = 0.5 * df_v
+    e = np.log(s2_v) - special.digamma(half_df) + np.log(half_df)
+    emean = float(np.mean(e))
+    evar = float(np.var(e, ddof=1) - np.mean(special.polygamma(1, half_df)))
+    if evar <= 0.0:
+        return math.inf, float(math.exp(emean))
+    y = _solve_trigamma_inverse(evar)
+    d0 = 2.0 * y
+    s0_2 = float(math.exp(emean + float(special.digamma(y)) - math.log(y)))
+    return d0, s0_2
+
+
+def _bh_qvalues(pvals: np.ndarray) -> np.ndarray:
+    """Exact Benjamini-Hochberg step-up FDR q-values over finite p-values (NaN preserved)."""
+    q = np.full(pvals.shape, np.nan, dtype=np.float64)
+    fin = np.isfinite(pvals)
+    m = int(fin.sum())
+    if m == 0:
+        return q
+    idx = np.flatnonzero(fin)
+    pv = np.clip(pvals[idx], 0.0, 1.0)
+    order = np.argsort(pv, kind="mergesort")
+    ranked = pv[order]
+    ranks = np.arange(1, m + 1, dtype=np.float64)
+    adj = ranked * (float(m) / ranks)
+    adj = np.minimum.accumulate(adj[::-1])[::-1]
+    adj = np.clip(adj, 0.0, 1.0)
+    q[idx[order]] = adj
+    return q
+
+
+def pbx_differential_abundance(
+    source: pd.DataFrame | np.ndarray | str | os.PathLike[str] | PbxReader | Any,
+    group_col: str = "cell_type",
+    *,
+    group_a: str | None = None,
+    group_b: str | None = None,
+    groups: Sequence[Any] | pd.Series | np.ndarray | None = None,
+    normalize: bool = True,
+    runs: Sequence[Any] | np.ndarray | pd.Series | None = None,
+    within_run: bool = False,
+    require_proteomics: bool = True,
+) -> pd.DataFrame:
+    """Empirical-Bayes moderated two-group differential abundance on ``.pbx`` or log2 ``DataFrame``.
+
+    Strictly treats absent entries as ``NaN`` (never imputes zeros). Estimates proteome-wide
+    empirical-Bayes prior variance ``(d0, s0^2)`` analytically via Smyth (2004) digamma/trigamma
+    moment matching, applies EB-moderated Welch-Satterthwaite two-sample t-tests (or exact
+    run-stratified additive OLS contrasts when ``within_run=True``), and computes Benjamini-Hochberg
+    FDR ``q_value`` across tested proteins.
+    """
+    prot_df, pbx = _coerce_log2_dataframe(source, require_proteomics=require_proteomics)
+    n_proteins, n_samples = prot_df.shape
+
+    if groups is not None:
+        labels = np.asarray(list(groups), dtype=object)
+        if labels.size != n_samples:
+            raise ValueError(f"groups length ({labels.size}) != number of samples ({n_samples})")
+    elif pbx is not None:
+        if group_col not in pbx.obs.columns:
+            avail = sorted(str(c) for c in pbx.obs.columns)
+            raise ValueError(f"Column {group_col!r} not found in .pbx obs (available: {avail})")
+        labels = pbx.obs[group_col].astype(str).to_numpy(dtype=object)
+    else:
+        raise ValueError("Pass `groups` aligned to DataFrame columns, or pass a .pbx source with `group_col`")
+
+    valid_lbl = np.array([v is not None and not (isinstance(v, float) and math.isnan(v)) for v in labels], dtype=bool)
+    lbl_str = np.where(valid_lbl, np.array([str(v) for v in labels], dtype=object), "")
+    unique_groups, counts = np.unique(lbl_str[valid_lbl], return_counts=True)
+    if unique_groups.size < 2:
+        raise ValueError(f"Need at least 2 distinct groups for differential abundance, found {unique_groups.tolist()}")
+
+    # Deterministic selection: largest groups first, tie-broken lexicographically
+    order_g = sorted(range(unique_groups.size), key=lambda i: (-int(counts[i]), str(unique_groups[i])))
+    ordered_names = [str(unique_groups[i]) for i in order_g]
+    ga = str(group_a) if group_a is not None else ordered_names[0]
+    if group_b is not None:
+        gb = str(group_b)
+    else:
+        gb = next((g for g in ordered_names if g != ga), None)
+        if gb is None:
+            raise ValueError(f"Could not pick a second group distinct from {ga!r}")
+    if ga == gb:
+        raise ValueError(f"group_a and group_b must be distinct, both are {ga!r}")
+    if ga not in set(ordered_names) or gb not in set(ordered_names):
+        raise ValueError(f"Requested groups ({ga!r}, {gb!r}) not found in available groups {ordered_names}")
+
+    work_df = delayed_normalize_runs(prot_df, require_proteomics=require_proteomics)[0] if normalize else prot_df
+    M = work_df.to_numpy(dtype=np.float64, copy=False)
+    mask_a = valid_lbl & (lbl_str == ga)
+    mask_b = valid_lbl & (lbl_str == gb)
+
+    gene_names = (
+        pbx.var["gene_name"].reindex(work_df.index).astype(str).to_numpy(dtype=object)
+        if (pbx is not None and "gene_name" in pbx.var.columns)
+        else work_df.index.astype(str).to_numpy(dtype=object)
+    )
+
+    n_a_arr = np.zeros(n_proteins, dtype=np.int32)
+    n_b_arr = np.zeros(n_proteins, dtype=np.int32)
+    mean_a = np.full(n_proteins, np.nan, dtype=np.float64)
+    mean_b = np.full(n_proteins, np.nan, dtype=np.float64)
+    log2_fc = np.full(n_proteins, np.nan, dtype=np.float64)
+    t_stat = np.full(n_proteins, np.nan, dtype=np.float64)
+    df_out = np.full(n_proteins, np.nan, dtype=np.float64)
+    p_vals = np.full(n_proteins, np.nan, dtype=np.float64)
+
+    from scipy import stats
+    run_vals: np.ndarray | None = None
+    if within_run:
+        if runs is not None:
+            run_arr = np.asarray(list(runs), dtype=object)
+            if run_arr.shape[0] != n_samples:
+                raise ValueError(f"runs length {run_arr.shape[0]} != n_samples {n_samples}")
+            run_vals = np.asarray([str(x) for x in run_arr], dtype=object)
+        elif pbx is not None and "run" in pbx.obs.columns:
+            run_vals = pbx.obs["run"].astype(str).to_numpy(dtype=object)
+        else:
+            raise ValueError(
+                "within_run=True requires run labels via `runs=` or a .pbx file containing `cell/run`"
+            )
+
+    if within_run:
+        assert run_vals is not None
+        uniq_runs = np.unique(run_vals[mask_a | mask_b])
+        W_sum = np.zeros(n_proteins, dtype=np.float64)
+        wd_sum = np.zeros(n_proteins, dtype=np.float64)
+        ss_within = np.zeros(n_proteins, dtype=np.float64)
+        n_runs_eff = np.zeros(n_proteins, dtype=np.int32)
+        run_na_list: list[np.ndarray] = []
+        run_nb_list: list[np.ndarray] = []
+        run_dr_list: list[np.ndarray] = []
+        run_wr_list: list[np.ndarray] = []
+
+        for rname in uniq_runs:
+            ra = mask_a & (run_vals == rname)
+            rb = mask_b & (run_vals == rname)
+            if not (ra.any() and rb.any()):
+                continue
+            Ma = M[:, ra]
+            Mb = M[:, rb]
+            fa = np.isfinite(Ma)
+            fb = np.isfinite(Mb)
+            na_r = fa.sum(axis=1)
+            nb_r = fb.sum(axis=1)
+            both_r = (na_r >= 1) & (nb_r >= 1)
+            if not both_r.any():
+                continue
+            sa = np.where(fa, Ma, 0.0).sum(axis=1)
+            sb = np.where(fb, Mb, 0.0).sum(axis=1)
+            ma_r = np.divide(sa, na_r, out=np.zeros(n_proteins, dtype=np.float64), where=both_r)
+            mb_r = np.divide(sb, nb_r, out=np.zeros(n_proteins, dtype=np.float64), where=both_r)
+            dr = np.where(both_r, ma_r - mb_r, 0.0)
+            wr = np.divide(
+                na_r.astype(np.float64) * nb_r.astype(np.float64),
+                (na_r + nb_r).astype(np.float64),
+                out=np.zeros(n_proteins, dtype=np.float64),
+                where=both_r,
+            )
+            ss_a = np.where(fa, (Ma - ma_r[:, None]) ** 2, 0.0).sum(axis=1)
+            ss_b = np.where(fb, (Mb - mb_r[:, None]) ** 2, 0.0).sum(axis=1)
+            W_sum += wr
+            wd_sum += wr * dr
+            ss_within += np.where(both_r, ss_a + ss_b, 0.0)
+            n_runs_eff += both_r.astype(np.int32)
+            n_a_arr += np.where(both_r, na_r, 0).astype(np.int32)
+            n_b_arr += np.where(both_r, nb_r, 0).astype(np.int32)
+            run_na_list.append(na_r)
+            run_nb_list.append(nb_r)
+            run_dr_list.append(dr)
+            run_wr_list.append(wr)
+
+        # Compute overall raw group means on observed entries for reporting
+        Ma_all = M[:, mask_a]
+        Mb_all = M[:, mask_b]
+        fa_all = np.isfinite(Ma_all)
+        fb_all = np.isfinite(Mb_all)
+        ca_all = fa_all.sum(axis=1)
+        cb_all = fb_all.sum(axis=1)
+        np.divide(np.where(fa_all, Ma_all, 0.0).sum(axis=1), ca_all, out=mean_a, where=ca_all > 0)
+        np.divide(np.where(fb_all, Mb_all, 0.0).sum(axis=1), cb_all, out=mean_b, where=cb_all > 0)
+
+        df_ols = (n_a_arr + n_b_arr - n_runs_eff - 1).astype(np.float64)
+        tested = (W_sum > 0.0) & (df_ols >= 2.0)
+        np.divide(wd_sum, W_sum, out=log2_fc, where=tested)
+
+        ss_het = np.zeros(n_proteins, dtype=np.float64)
+        for wr, dr in zip(run_wr_list, run_dr_list):
+            ss_het += np.where(tested & (wr > 0.0), wr * (dr - log2_fc) ** 2, 0.0)
+        s2_ols = np.full(n_proteins, np.nan, dtype=np.float64)
+        np.divide(ss_within + ss_het, df_ols, out=s2_ols, where=tested)
+
+        d0, s0_2 = _fit_f_dist_smyth(s2_ols[tested], df_ols[tested])
+        if math.isinf(d0):
+            s2_post = np.where(tested, s0_2, np.nan)
+            df_tot = np.where(tested, math.inf, np.nan)
+        else:
+            s2_post = np.where(tested, (d0 * s0_2 + df_ols * s2_ols) / (d0 + df_ols), np.nan)
+            df_tot = np.where(tested, df_ols + d0, np.nan)
+
+        se = np.where(tested & (s2_post > 0.0), np.sqrt(s2_post / np.where(tested, W_sum, 1.0)), np.nan)
+        ok_t = tested & np.isfinite(se) & (se > 0.0)
+        t_stat[ok_t] = log2_fc[ok_t] / se[ok_t]
+        df_out[ok_t] = df_tot[ok_t]
+        if math.isinf(d0):
+            p_vals[ok_t] = 2.0 * stats.norm.sf(np.abs(t_stat[ok_t]))
+        else:
+            p_vals[ok_t] = 2.0 * stats.t.sf(np.abs(t_stat[ok_t]), df=df_tot[ok_t])
+    else:
+        Ma = M[:, mask_a]
+        Mb = M[:, mask_b]
+        fa = np.isfinite(Ma)
+        fb = np.isfinite(Mb)
+        na = fa.sum(axis=1)
+        nb = fb.sum(axis=1)
+        n_a_arr = na.astype(np.int32)
+        n_b_arr = nb.astype(np.int32)
+
+        sa = np.where(fa, Ma, 0.0).sum(axis=1)
+        sb = np.where(fb, Mb, 0.0).sum(axis=1)
+        np.divide(sa, na, out=mean_a, where=na > 0)
+        np.divide(sb, nb, out=mean_b, where=nb > 0)
+
+        tested = (na >= 2) & (nb >= 2)
+        log2_fc[tested] = mean_a[tested] - mean_b[tested]
+
+        # Vectorized within-group sample variances strictly on observed entries
+        ma_col = np.where(na > 0, mean_a, 0.0)[:, None]
+        mb_col = np.where(nb > 0, mean_b, 0.0)[:, None]
+        ss_a = np.where(fa, (Ma - ma_col) ** 2, 0.0).sum(axis=1)
+        ss_b = np.where(fb, (Mb - mb_col) ** 2, 0.0).sum(axis=1)
+        df_a = (na - 1).astype(np.float64)
+        df_b = (nb - 1).astype(np.float64)
+
+        va = np.full(n_proteins, np.nan, dtype=np.float64)
+        vb = np.full(n_proteins, np.nan, dtype=np.float64)
+        np.divide(ss_a, df_a, out=va, where=tested)
+        np.divide(ss_b, df_b, out=vb, where=tested)
+
+        # Fit independent Smyth (2004) empirical-Bayes priors per arm so a larger low-variance
+        # group never over-shrinks a smaller high-variance group, preserving exact role-swap
+        # antisymmetry (A/B == -B/A) and nominal Welch-Satterthwaite calibration.
+        d0_a, s0_a2 = _fit_f_dist_smyth(va[tested], df_a[tested])
+        d0_b, s0_b2 = _fit_f_dist_smyth(vb[tested], df_b[tested])
+        if math.isinf(d0_a):
+            va_post = np.where(tested, s0_a2, np.nan)
+            df_a_post = np.where(tested, math.inf, np.nan)
+        else:
+            df_a_post = df_a + d0_a
+            va_post = np.where(tested, (d0_a * s0_a2 + df_a * va) / df_a_post, np.nan)
+        if math.isinf(d0_b):
+            vb_post = np.where(tested, s0_b2, np.nan)
+            df_b_post = np.where(tested, math.inf, np.nan)
+        else:
+            df_b_post = df_b + d0_b
+            vb_post = np.where(tested, (d0_b * s0_b2 + df_b * vb) / df_b_post, np.nan)
+
+        se_a2 = np.where(tested, va_post / np.maximum(na, 1), np.nan)
+        se_b2 = np.where(tested, vb_post / np.maximum(nb, 1), np.nan)
+        se2 = se_a2 + se_b2
+        both_inf = math.isinf(d0_a) and math.isinf(d0_b)
+        if both_inf:
+            df_eff = np.where(tested, math.inf, np.nan)
+        else:
+            term_a = (
+                np.zeros(n_proteins, dtype=np.float64)
+                if math.isinf(d0_a)
+                else (se_a2 ** 2) / np.where(tested, df_a_post, 1.0)
+            )
+            term_b = (
+                np.zeros(n_proteins, dtype=np.float64)
+                if math.isinf(d0_b)
+                else (se_b2 ** 2) / np.where(tested, df_b_post, 1.0)
+            )
+            denom_w = term_a + term_b
+            df_eff = np.full(n_proteins, np.nan, dtype=np.float64)
+            np.divide(se2 ** 2, denom_w, out=df_eff, where=tested & (denom_w > 0.0))
+
+        se = np.where(tested & np.isfinite(se2) & (se2 > 0.0), np.sqrt(se2), np.nan)
+        ok_t = tested & np.isfinite(se) & (se > 0.0)
+        t_stat[ok_t] = log2_fc[ok_t] / se[ok_t]
+        df_out[ok_t] = df_eff[ok_t]
+        if both_inf:
+            p_vals[ok_t] = 2.0 * stats.norm.sf(np.abs(t_stat[ok_t]))
+        else:
+            p_vals[ok_t] = 2.0 * stats.t.sf(np.abs(t_stat[ok_t]), df=df_eff[ok_t])
+
+    q_vals = _bh_qvalues(p_vals)
+    res_df = pd.DataFrame(
+        {
+            "gene_name": gene_names,
+            "group_a": ga,
+            "group_b": gb,
+            "n_a": n_a_arr,
+            "n_b": n_b_arr,
+            "mean_a": mean_a,
+            "mean_b": mean_b,
+            "log2_fc": log2_fc,
+            "t_stat": t_stat,
+            "df": df_out,
+            "p_value": p_vals,
+            "q_value": q_vals,
+        },
+        index=work_df.index.copy(),
+    )
+    res_df.index.name = "protein_group"
+    res_df = res_df.sort_values(
+        by=["q_value", "p_value"],
+        ascending=[True, True],
+        na_position="last",
+        kind="mergesort",
+    )
+    return res_df

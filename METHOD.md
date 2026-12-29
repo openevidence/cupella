@@ -1,8 +1,8 @@
-# CUPELLA 0.17.0 — Method & Source Pointer Map
+# CUPELLA 0.18.0 — Method & Source Pointer Map
 
-- **Version:** `0.17.0`
-- **`HEAD:src` tree:** `c5b4d69394569552e2b660ca8b3ea4479e3f1014` (`51` files under `src/`: `19` Python, `32` C++20 `_core` files)
-- **`src_sha256`:** `fd5524a9b38bc3b7321cb3e68f3800b34f7b216828ffe174523a300b595929b4`
+- **Version:** `0.18.0`
+- **`HEAD:src` tree:** `22c90395e9f068c2a4e14eff8f63469a064f8903` (`53` files under `src/`: `21` Python, `32` C++20 `_core` files)
+- **`src_sha256`:** `74abcb0c4da149492fe3ff8eb33a95418ef9d8d5cc6936d360310b3d1a9787dc`
 
 ## Core Architecture & Exact Symbol Pointers
 
@@ -62,7 +62,7 @@
 - `src/cupella/mobility.py:35` — `MobilityModel`: cross-fitted 1/K0 ion-mobility predictor.
 - `src/cupella/own_library.py:424` — `predicted_library`: empirical + learned in-silico library builder.
 - `src/cupella/library.py:197` — `load_tsv_library`: compact TSV spectral library loader.
-- `src/cupella/quant.py:504` — `delayed_normalize_runs`: Rousseeuw–Leroy shortest-half mode EB Fisher-Huber IRLS normalization.
+- `src/cupella/quant.py:597` — `delayed_normalize_runs`: Rousseeuw–Leroy shortest-half mode EB Fisher-Huber IRLS normalization.
 - `src/cupella/_core/chemistry.hpp:148` — `compute_neutral_mass`: peptide mass and enzyme digestion definitions.
 - `src/cupella/_core/bindings.cpp:1289` — `_cupella_ext`: C++20 pybind11 extension bindings.
 
@@ -83,8 +83,8 @@
 - `src/cupella/_core/site_model.hpp:162` — `phos_on_frag`: exact integer phosphosite count per fragment unifying identical chemical ions across competing placements with zero floating-point bin boundaries.
 - `src/cupella/_core/candidate_tiles.hpp:179` — `kBucketShift`: bit-exact `1/32 Da` candidate-tile fragment buckets.
 - `src/cupella/_core/relatives.hpp:99` — `admitted_one_prefix`: mass-sorted `Exchanges` prefix sums with `peptide_.shift`-derived `gain` and `flat_known_` generation-stamped lookup table.
-- `src/cupella/quant.py:451` — `_shortest_interval_mode_stats_1d`: zero-constant Rousseeuw–Leroy shortest-half (`k = n // 2 + 1`, 50% breakdown point) mode and dispersion estimator (`mode(-x) == -mode(x)` to `0.0` ULP).
-- `src/cupella/quant.py:504` — `delayed_normalize_runs`: empirical-Bayes Fisher-weighted cross-run normalization with canonical byte-ordered connected components and symmetric-median MAD Huber IRLS.
+- `src/cupella/quant.py:454` — `_shortest_interval_mode_stats_1d`: zero-constant Rousseeuw–Leroy shortest-half (`k = n // 2 + 1`, 50% breakdown point) mode and dispersion estimator (`mode(-x) == -mode(x)` to `0.0` ULP).
+- `src/cupella/quant.py:597` — `delayed_normalize_runs`: empirical-Bayes Fisher-weighted cross-run normalization with canonical byte-ordered connected components and symmetric-median MAD Huber IRLS.
 
 
 
@@ -96,3 +96,9 @@
 - **Multi-run disk-backed streaming:** `src/cupella/engine.py:2788` — `_CohortSpillStore`, `src/cupella/engine.py:2212` — `_build_cat_str`.
 - **Lossless 4D `timsTOF diaPASEF` `PackedRun` & MS1 `stub`:** `src/cupella/_core/tims_reader.hpp:122` — `PackedRun`, `src/cupella/_core/dia_core.hpp:553` — `build_ms1_inverted_index`, `src/cupella/tims.py:69` — `read_tims`.
 - **Blank-run zero-drift `RunsPrior`:** `src/cupella/_core/runs_core.hpp:20` — `RunsPrior`.
+
+### 9. Zero-Dependency Panbiota `.pbx` (`PBX1` v1) Proteomics Ingestion (`0.18.0`)
+
+- **PBX1 v1 binary/HTTP Range reader, DoS bounds & monotonic CSR decode:** `src/cupella/_pbx.py:413` — `PbxReader`, `src/cupella/_pbx.py:105` — `_check_compressed_bound`, `src/cupella/_pbx.py:279` — `_validate_shard_table`, `src/cupella/_pbx.py:188` — `_decode_categories`.
+- **Missingness-native (`NaN`) proteomics I/O & multi-panel alignment:** `src/cupella/pbx_io.py:270` — `read_pbx`, `src/cupella/pbx_io.py:344` — `combine_pbx`.
+- **Monotone large-N L1/shortest-half normalization, QC & per-arm Smyth EB differential abundance:** `src/cupella/quant.py:541` — `_delayed_normalize_large_n`, `src/cupella/quant.py:816` — `pbx_qc_summary`, `src/cupella/quant.py:948` — `pbx_differential_abundance`.

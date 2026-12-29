@@ -6,7 +6,7 @@ CUPELLA runs one unified C++20 and Python engine across data-dependent acquisiti
 
 ![CUPELLA overview, all at a 1% false-discovery rate. a: 12 searches on Orbitrap, Astral, ZenoTOF and timsTOF data take 1 to 66 minutes and 3 to 34 GiB on 8 CPU threads; six Astral runs give 146,910 precursors and 11,870 protein groups. b: measured error is below 1% for precursors and spectrum matches in all 21 searches, but above 1% for protein groups in 18, up to 4.4%. c: in known mixes, median human protein ratios are within 1.3% of the truth; yeast and E. coli are up to 1.4-fold off. d: 14 negative controls give no false hit, 6 harder wrong-species searches give up to 326, and memory stays near 6 GiB when one run is loaded 2 to 12 times.](figures/cupella_overview.png)
 
-***CUPELLA at a glance.** Results are accepted at a 1% false-discovery rate. Each search was timed once, with 8 threads on a machine with 60 virtual CPUs (16 for the memory test in d). **a**, The three-species mix is human, yeast and *E. coli*. Three memory values are upper bounds, because the same process had run other searches before: HeLa with a library, HeLa on timsTOF, and human DDA. **b**, Searches of 21 data sets against databases that also hold proteins from organisms absent from the sample. The 18 protein-group errors above 1% include 13 whose 95% interval lies wholly above 1%. The phosphosite error rests on one foreign hit (95% interval 0.01% to 3.0%). **c**, Protein ratios between two mixes; each set has six runs, Exploris four. Bars show the interquartile range. **d**, Left: wrong-species counts leave out peptides that both species share. The highest, 326 PSMs, is an *E. coli* sample searched against human proteins; the same run gives 46,227 PSMs against its own. Calls that change with the decoys are those accepted with some of five decoy sets but not with all. Right: copies of one file; runs of different samples can add more memory. Numbers above were measured with release 0.17.0.*
+***CUPELLA at a glance.** Results are accepted at a 1% false-discovery rate. Each search was timed once, with 8 threads on a machine with 60 virtual CPUs (16 for the memory test in d). **a**, The three-species mix is human, yeast and *E. coli*. Three memory values are upper bounds, because the same process had run other searches before: HeLa with a library, HeLa on timsTOF, and human DDA. **b**, Searches of 21 data sets against databases that also hold proteins from organisms absent from the sample. The 18 protein-group errors above 1% include 13 whose 95% interval lies wholly above 1%. The phosphosite error rests on one foreign hit (95% interval 0.01% to 3.0%). **c**, Protein ratios between two mixes; each set has six runs, Exploris four. Bars show the interquartile range. **d**, Left: wrong-species counts leave out peptides that both species share. The highest, 326 PSMs, is an *E. coli* sample searched against human proteins; the same run gives 46,227 PSMs against its own. Calls that change with the decoys are those accepted with some of five decoy sets but not with all. Right: copies of one file; runs of different samples can add more memory. Numbers above were measured on the unmodified search core (identical in 0.18.0).*
 
 ## Install
 
@@ -28,6 +28,10 @@ result = cupella.search(["run1.d", "run2.d"], library="library.tsv", threads=16)
 print(result.psms.head())
 print(result.proteins.head())
 print(result.protein_matrix.head())
+
+# Zero-dependency Panbiota .pbx proteomics ingestion (absent entries stay NaN, never 0)
+pbx = cupella.read_pbx("cohort.pbx")
+diff = cupella.pbx_differential_abundance(pbx, group_col="cell_type")
 ```
 
 ## Highlights
@@ -36,6 +40,7 @@ print(result.protein_matrix.head())
 - **Controlled precursor and phosphosite error:** Measured entrapment error stays below 1% at a 1% nominal false-discovery rate across all 21 entrapped DIA and DDA benchmarks, and phosphosite localization calls 1,411 sites on a 15-minute biological DIA run with a single foreign hit and zero false sites on unmodified yeast.
 - **Accurate label-free quantification:** Shortest-half cross-run normalization keeps median human protein ratios within 1.3% of ground truth on three-species mixes without shifting when up to half of proteins change.
 - **Bounded memory for multi-run cohorts and 4D ion mobility:** Demand-paged 4D peak storage keeps a four-run Bruker timsTOF HeLa search at 7.5 GiB of peak memory in 8.2 minutes, and disk-backed multi-run streaming holds peak memory near 6 GiB when a two-hour HeLa run is loaded 2 to 12 times.
+- **Native Panbiota `.pbx` proteomics ingestion:** Reads local or remote `.pbx` proteomics matrices using only Python's standard library and NumPy, preserving missing measurements strictly as `NaN` with cross-run normalization, quality control, and per-arm empirical-Bayes differential abundance.
 - **Clean negative controls and reproducible runs:** Fourteen clean negative controls (random spectra, intensity ramps, archaeal wrong-species databases, shifted isolation windows, and unmodified yeast) produce zero false calls, and switching thread counts or library row order changes zero identifications.
 
 **Known limits:** Measured protein-group error exceeds 1% in 18 of 21 entrapped searches (up to 4.4% on *E. coli*), six harder cross-species searches between related organisms return up to 326 false spectrum matches, and 10–20% of accepted calls vary when decoy sequences are redrawn across five independent seeds.
