@@ -1,11 +1,11 @@
 {
   "repo": "openevidence/cupella",
-  "tag": "v0.16.0",
-  "base_tag": "v0.15.0",
-  "base_sha": "1df39b850019b7b8608008bf5182edf7e96c8915",
-  "head_src_tree": "5b8f749c9f2f1f9fbb17cd93b5ba23988779caf0",
-  "src_sha256_v015": "5921466937259d5054f17fdda42e48af27f83f2850960190a522fdfe777b628f",
+  "tag": "v0.17.0",
+  "base_tag": "v0.16.0",
+  "base_sha": "5059e8386d5bbd0ac94396b6266f8833c711de10",
+  "head_src_tree": "c5b4d69394569552e2b660ca8b3ea4479e3f1014",
   "src_sha256_v016": "7640b37793124a34ce97b4de121dda244a21fc09487f54e9fb730a128ef4dea1",
+  "src_sha256_v017": "fd5524a9b38bc3b7321cb3e68f3800b34f7b216828ffe174523a300b595929b4",
   "null_classes": {
     "depth": "present",
     "shuffle": "present",
@@ -44,161 +44,161 @@
     },
     {
       "name": "relatives.human_vs_ecoli_entrap.wall_s",
-      "base": 11.9,
-      "head": 12.1,
+      "base": 12.16,
+      "head": 12.19,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.human_vs_ecoli_entrap.vmhwm_mb",
-      "base": 1623.13,
-      "head": 1634.69,
+      "base": 1635.33,
+      "head": 1636.77,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.ecoli_vs_human_entrap.disjoint_psm",
-      "base": 340.0,
+      "base": 326.0,
       "head": 326.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.ecoli_vs_human_entrap.disjoint_pep",
-      "base": 193.0,
+      "base": 189.0,
       "head": 189.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.ecoli_vs_human_entrap.raw_psm",
-      "base": 415.0,
+      "base": 390.0,
       "head": 390.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.ecoli_vs_human_entrap.raw_pg",
-      "base": 0.0,
+      "base": 44.0,
       "head": 44.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.ecoli_vs_human_entrap.wall_s",
-      "base": 21.93,
-      "head": 21.63,
+      "base": 21.73,
+      "head": 21.62,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.ecoli_vs_human_entrap.vmhwm_mb",
-      "base": 2393.24,
-      "head": 2348.91,
+      "base": 2349.68,
+      "head": 2422.55,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.hela_vs_arabidopsis.disjoint_psm",
-      "base": 151.0,
+      "base": 135.0,
       "head": 135.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.hela_vs_arabidopsis.disjoint_pep",
-      "base": 59.0,
+      "base": 52.0,
       "head": 52.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.hela_vs_arabidopsis.raw_psm",
-      "base": 840.0,
+      "base": 808.0,
       "head": 808.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.hela_vs_arabidopsis.raw_pg",
-      "base": 175.0,
+      "base": 168.0,
       "head": 168.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.hela_vs_arabidopsis.wall_s",
-      "base": 30.63,
-      "head": 29.09,
+      "base": 29.59,
+      "head": 29.52,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.hela_vs_arabidopsis.vmhwm_mb",
-      "base": 2793.57,
-      "head": 2794.62,
+      "base": 2808.99,
+      "head": 2806.68,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.human_vs_yeast.disjoint_psm",
-      "base": 133.0,
+      "base": 124.0,
       "head": 124.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.human_vs_yeast.disjoint_pep",
-      "base": 27.0,
+      "base": 22.0,
       "head": 22.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.human_vs_yeast.raw_psm",
-      "base": 2674.0,
+      "base": 2603.0,
       "head": 2603.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.human_vs_yeast.raw_pg",
-      "base": 134.0,
+      "base": 136.0,
       "head": 136.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.human_vs_yeast.wall_s",
-      "base": 32.66,
-      "head": 32.72,
+      "base": 31.83,
+      "head": 31.87,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.human_vs_yeast.vmhwm_mb",
-      "base": 2302.5,
-      "head": 2236.32,
+      "base": 2234.05,
+      "head": 2223.12,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.human_vs_pombe.disjoint_psm",
-      "base": 133.0,
+      "base": 130.0,
       "head": 130.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.human_vs_pombe.disjoint_pep",
-      "base": 23.0,
+      "base": 18.0,
       "head": 18.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.human_vs_pombe.raw_psm",
-      "base": 3229.0,
+      "base": 3170.0,
       "head": 3170.0,
       "higher_is_better": false,
       "spread": 0.0
@@ -212,86 +212,80 @@
     },
     {
       "name": "relatives.human_vs_pombe.wall_s",
-      "base": 32.43,
-      "head": 31.33,
+      "base": 30.89,
+      "head": 30.94,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.human_vs_pombe.vmhwm_mb",
-      "base": 2568.1,
-      "head": 2563.63,
+      "base": 2569.19,
+      "head": 2557.68,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.ttof_vs_yeast.disjoint_psm",
-      "base": 158.0,
+      "base": 103.0,
       "head": 103.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.ttof_vs_yeast.disjoint_pep",
-      "base": 65.0,
+      "base": 40.0,
       "head": 40.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.ttof_vs_yeast.raw_psm",
-      "base": 474.0,
+      "base": 400.0,
       "head": 400.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.ttof_vs_yeast.raw_pg",
-      "base": 86.0,
+      "base": 89.0,
       "head": 89.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.ttof_vs_yeast.wall_s",
-      "base": 28.7,
-      "head": 28.04,
+      "base": 27.71,
+      "head": 27.63,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "relatives.ttof_vs_yeast.vmhwm_mb",
-      "base": 2568.1,
-      "head": 2563.63,
+      "base": 2569.19,
+      "head": 2557.68,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.yeast_2fmol.psm_T",
-      "base": 12866.0,
+      "base": 12555.0,
       "head": 12555.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "Yeast 2 fmol (plain FASTA)",
-      "readme_col": "1% PSMs (0.15.0 -> 0.16.0)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.yeast_2fmol.pf_T",
-      "base": 8889.0,
+      "base": 8617.0,
       "head": 8617.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda.yeast_2fmol.pg_T",
-      "base": 1843.0,
+      "base": 1842.0,
       "head": 1842.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "Yeast 2 fmol (plain FASTA)",
-      "readme_col": "1% Protein Groups",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.yeast_2fmol.psm_eFDP",
@@ -316,18 +310,15 @@
     },
     {
       "name": "dda.yeast_2fmol.wall_s",
-      "base": 9.16,
-      "head": 9.06,
+      "base": 9.62,
+      "head": 9.38,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "Yeast 2 fmol (plain FASTA)",
-      "readme_col": "Wall Time (s)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.yeast_2fmol.vmhwm_mb",
-      "base": 900.57,
-      "head": 888.41,
+      "base": 874.18,
+      "head": 876.31,
       "higher_is_better": false,
       "spread": 0.0
     },
@@ -340,30 +331,24 @@
     },
     {
       "name": "dda.yeast_50fmol.psm_T",
-      "base": 7059.0,
+      "base": 6888.0,
       "head": 6888.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "Yeast 50 fmol (plain FASTA)",
-      "readme_col": "1% PSMs (0.15.0 -> 0.16.0)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.yeast_50fmol.pf_T",
-      "base": 4953.0,
+      "base": 4824.0,
       "head": 4824.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda.yeast_50fmol.pg_T",
-      "base": 1058.0,
+      "base": 1064.0,
       "head": 1064.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "Yeast 50 fmol (plain FASTA)",
-      "readme_col": "1% Protein Groups",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.yeast_50fmol.psm_eFDP",
@@ -388,18 +373,15 @@
     },
     {
       "name": "dda.yeast_50fmol.wall_s",
-      "base": 9.1,
-      "head": 9.14,
+      "base": 9.95,
+      "head": 9.39,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "Yeast 50 fmol (plain FASTA)",
-      "readme_col": "Wall Time (s)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.yeast_50fmol.vmhwm_mb",
-      "base": 1183.09,
-      "head": 1174.34,
+      "base": 1177.61,
+      "head": 1178.64,
       "higher_is_better": false,
       "spread": 0.0
     },
@@ -412,69 +394,57 @@
     },
     {
       "name": "dda.orb_ecoli01.psm_T",
-      "base": 46631.0,
+      "base": 46227.0,
       "head": 46227.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "Orbitrap E. coli 01",
-      "readme_col": "1% PSMs (0.15.0 -> 0.16.0)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.orb_ecoli01.pf_T",
-      "base": 11106.0,
+      "base": 10972.0,
       "head": 10972.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda.orb_ecoli01.pg_T",
-      "base": 1460.0,
+      "base": 1458.0,
       "head": 1458.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "Orbitrap E. coli 01",
-      "readme_col": "1% Protein Groups",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.orb_ecoli01.psm_eFDP",
-      "base": 0.4066,
+      "base": 0.3843,
       "head": 0.3843,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "Orbitrap E. coli 01",
-      "readme_col": "PSM eFDP (%)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.orb_ecoli01.pf_eFDP",
-      "base": 0.8071,
+      "base": 0.6541,
       "head": 0.6541,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.orb_ecoli01.pg_eFDP",
-      "base": 4.0268,
+      "base": 4.2953,
       "head": 4.2953,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.orb_ecoli01.wall_s",
-      "base": 26.58,
-      "head": 25.25,
+      "base": 25.14,
+      "head": 25.47,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "Orbitrap E. coli 01",
-      "readme_col": "Wall Time (s)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.orb_ecoli01.vmhwm_mb",
-      "base": 2053.54,
-      "head": 2046.04,
+      "base": 2050.17,
+      "head": 2052.88,
       "higher_is_better": false,
       "spread": 0.0
     },
@@ -487,144 +457,120 @@
     },
     {
       "name": "dda.orb_human01.psm_T",
-      "base": 173094.0,
+      "base": 170247.0,
       "head": 170247.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "Orbitrap Human 01",
-      "readme_col": "1% PSMs (0.15.0 -> 0.16.0)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.orb_human01.pf_T",
-      "base": 49946.0,
+      "base": 49403.0,
       "head": 49403.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda.orb_human01.pg_T",
-      "base": 5127.0,
+      "base": 5116.0,
       "head": 5116.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "Orbitrap Human 01",
-      "readme_col": "1% Protein Groups",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.orb_human01.psm_eFDP",
-      "base": 0.2677,
+      "base": 0.1374,
       "head": 0.1374,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "Orbitrap Human 01",
-      "readme_col": "PSM eFDP (%)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.orb_human01.pf_eFDP",
-      "base": 0.2839,
+      "base": 0.2063,
       "head": 0.2063,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.orb_human01.pg_eFDP",
-      "base": 1.6251,
+      "base": 1.2818,
       "head": 1.2818,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.orb_human01.wall_s",
-      "base": 88.04,
-      "head": 83.11,
+      "base": 82.51,
+      "head": 83.8,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "Orbitrap Human 01",
-      "readme_col": "Wall Time (s)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.orb_human01.vmhwm_mb",
-      "base": 3913.53,
-      "head": 3905.65,
+      "base": 3905.04,
+      "head": 3962.85,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.orb_human01.rel_exchanged",
-      "base": 0.0,
+      "base": 0.004136,
       "head": 0.004136,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.orb_hye_b02.psm_T",
-      "base": 170070.0,
+      "base": 169419.0,
       "head": 169419.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "Orbitrap HYE B02",
-      "readme_col": "1% PSMs (0.15.0 -> 0.16.0)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.orb_hye_b02.pf_T",
-      "base": 57651.0,
+      "base": 57177.0,
       "head": 57177.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda.orb_hye_b02.pg_T",
-      "base": 7071.0,
+      "base": 7054.0,
       "head": 7054.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "Orbitrap HYE B02",
-      "readme_col": "1% Protein Groups",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.orb_hye_b02.psm_eFDP",
-      "base": 0.2326,
+      "base": 0.1875,
       "head": 0.1875,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "Orbitrap HYE B02",
-      "readme_col": "PSM eFDP (%)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.orb_hye_b02.pf_eFDP",
-      "base": 0.2737,
+      "base": 0.2062,
       "head": 0.2062,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.orb_hye_b02.pg_eFDP",
-      "base": 1.097,
+      "base": 1.0155,
       "head": 1.0155,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.orb_hye_b02.wall_s",
-      "base": 99.85,
-      "head": 89.41,
+      "base": 89.64,
+      "head": 90.62,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "Orbitrap HYE B02",
-      "readme_col": "Wall Time (s)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.orb_hye_b02.vmhwm_mb",
-      "base": 4029.72,
-      "head": 3998.62,
+      "base": 4028.4,
+      "head": 3997.81,
       "higher_is_better": false,
       "spread": 0.0
     },
@@ -637,69 +583,57 @@
     },
     {
       "name": "dda.ttof_guot002.psm_T",
-      "base": 38485.0,
+      "base": 37585.0,
       "head": 37585.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "TripleTOF GuoT 002",
-      "readme_col": "1% PSMs (0.15.0 -> 0.16.0)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_guot002.pf_T",
-      "base": 24788.0,
+      "base": 24175.0,
       "head": 24175.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda.ttof_guot002.pg_T",
-      "base": 3161.0,
+      "base": 3113.0,
       "head": 3113.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "TripleTOF GuoT 002",
-      "readme_col": "1% Protein Groups",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_guot002.psm_eFDP",
-      "base": 0.477,
+      "base": 0.3294,
       "head": 0.3294,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "TripleTOF GuoT 002",
-      "readme_col": "PSM eFDP (%)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_guot002.pf_eFDP",
-      "base": 0.507,
+      "base": 0.3551,
       "head": 0.3551,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.ttof_guot002.pg_eFDP",
-      "base": 1.6939,
+      "base": 1.7829,
       "head": 1.7829,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.ttof_guot002.wall_s",
-      "base": 69.16,
-      "head": 63.8,
+      "base": 63.56,
+      "head": 64.89,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "TripleTOF GuoT 002",
-      "readme_col": "Wall Time (s)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_guot002.vmhwm_mb",
-      "base": 4029.72,
-      "head": 3998.62,
+      "base": 4028.4,
+      "head": 3997.81,
       "higher_is_better": false,
       "spread": 0.0
     },
@@ -712,69 +646,57 @@
     },
     {
       "name": "dda.ttof_guot026.psm_T",
-      "base": 13580.0,
+      "base": 13180.0,
       "head": 13180.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "TripleTOF GuoT 026",
-      "readme_col": "1% PSMs (0.15.0 -> 0.16.0)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_guot026.pf_T",
-      "base": 8160.0,
+      "base": 7822.0,
       "head": 7822.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda.ttof_guot026.pg_T",
-      "base": 3681.0,
+      "base": 3697.0,
       "head": 3697.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "TripleTOF GuoT 026",
-      "readme_col": "1% Protein Groups",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_guot026.psm_eFDP",
-      "base": 1.0694,
+      "base": 0.9214,
       "head": 0.9214,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "TripleTOF GuoT 026",
-      "readme_col": "PSM eFDP (%)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_guot026.pf_eFDP",
-      "base": 0.7569,
+      "base": 0.6372,
       "head": 0.6372,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.ttof_guot026.pg_eFDP",
-      "base": 1.2419,
+      "base": 1.6631,
       "head": 1.6631,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.ttof_guot026.wall_s",
-      "base": 46.61,
-      "head": 42.95,
+      "base": 41.63,
+      "head": 41.84,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "TripleTOF GuoT 026",
-      "readme_col": "Wall Time (s)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_guot026.vmhwm_mb",
-      "base": 4029.72,
-      "head": 3998.62,
+      "base": 4028.4,
+      "head": 3997.81,
       "higher_is_better": false,
       "spread": 0.0
     },
@@ -787,69 +709,57 @@
     },
     {
       "name": "dda.ttof_petrik005.psm_T",
-      "base": 17385.0,
+      "base": 17053.0,
       "head": 17053.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "TripleTOF Petrik 005",
-      "readme_col": "1% PSMs (0.15.0 -> 0.16.0)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_petrik005.pf_T",
-      "base": 7136.0,
+      "base": 6985.0,
       "head": 6985.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda.ttof_petrik005.pg_T",
-      "base": 3540.0,
+      "base": 3539.0,
       "head": 3539.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "TripleTOF Petrik 005",
-      "readme_col": "1% Protein Groups",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_petrik005.psm_eFDP",
-      "base": 0.9389,
+      "base": 0.7827,
       "head": 0.7827,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "TripleTOF Petrik 005",
-      "readme_col": "PSM eFDP (%)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_petrik005.pf_eFDP",
-      "base": 0.6982,
+      "base": 0.6564,
       "head": 0.6564,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.ttof_petrik005.pg_eFDP",
-      "base": 1.7917,
+      "base": 1.4586,
       "head": 1.4586,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.ttof_petrik005.wall_s",
-      "base": 69.49,
-      "head": 64.87,
+      "base": 63.61,
+      "head": 63.31,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "TripleTOF Petrik 005",
-      "readme_col": "Wall Time (s)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_petrik005.vmhwm_mb",
-      "base": 4029.72,
-      "head": 3998.62,
+      "base": 4028.4,
+      "head": 3997.81,
       "higher_is_better": false,
       "spread": 0.0
     },
@@ -862,69 +772,57 @@
     },
     {
       "name": "dda.hela_2h_dda.psm_T",
-      "base": 66546.0,
+      "base": 65783.0,
       "head": 65783.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "HeLa 2h (DDA)",
-      "readme_col": "1% PSMs (0.15.0 -> 0.16.0)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.hela_2h_dda.pf_T",
-      "base": 37582.0,
+      "base": 37005.0,
       "head": 37005.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda.hela_2h_dda.pg_T",
-      "base": 4760.0,
+      "base": 4738.0,
       "head": 4738.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "HeLa 2h (DDA)",
-      "readme_col": "1% Protein Groups",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.hela_2h_dda.psm_eFDP",
-      "base": 0.345,
+      "base": 0.2702,
       "head": 0.2702,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "HeLa 2h (DDA)",
-      "readme_col": "PSM eFDP (%)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.hela_2h_dda.pf_eFDP",
-      "base": 0.4301,
+      "base": 0.3238,
       "head": 0.3238,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.hela_2h_dda.pg_eFDP",
-      "base": 2.0378,
+      "base": 2.0059,
       "head": 2.0059,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.hela_2h_dda.wall_s",
-      "base": 61.31,
-      "head": 57.48,
+      "base": 58.1,
+      "head": 58.24,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "HeLa 2h (DDA)",
-      "readme_col": "Wall Time (s)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.hela_2h_dda.vmhwm_mb",
-      "base": 3451.24,
-      "head": 3426.77,
+      "base": 3391.79,
+      "head": 3438.86,
       "higher_is_better": false,
       "spread": 0.0
     },
@@ -937,69 +835,57 @@
     },
     {
       "name": "dda.hela_4h_dda.psm_T",
-      "base": 87764.0,
+      "base": 85991.0,
       "head": 85991.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "HeLa 4h (DDA)",
-      "readme_col": "1% PSMs (0.15.0 -> 0.16.0)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.hela_4h_dda.pf_T",
-      "base": 49696.0,
+      "base": 48803.0,
       "head": 48803.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda.hela_4h_dda.pg_T",
-      "base": 5077.0,
+      "base": 5092.0,
       "head": 5092.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "HeLa 4h (DDA)",
-      "readme_col": "1% Protein Groups",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.hela_4h_dda.psm_eFDP",
-      "base": 0.2367,
+      "base": 0.1929,
       "head": 0.1929,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "HeLa 4h (DDA)",
-      "readme_col": "PSM eFDP (%)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.hela_4h_dda.pf_eFDP",
-      "base": 0.2653,
+      "base": 0.2251,
       "head": 0.2251,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.hela_4h_dda.pg_eFDP",
-      "base": 1.7184,
+      "base": 1.752,
       "head": 1.752,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.hela_4h_dda.wall_s",
-      "base": 72.24,
-      "head": 70.04,
+      "base": 70.15,
+      "head": 70.51,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "HeLa 4h (DDA)",
-      "readme_col": "Wall Time (s)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.hela_4h_dda.vmhwm_mb",
-      "base": 4873.06,
-      "head": 4848.51,
+      "base": 4846.26,
+      "head": 4884.41,
       "higher_is_better": false,
       "spread": 0.0
     },
@@ -1012,69 +898,57 @@
     },
     {
       "name": "dda.ttof_plasma008.psm_T",
-      "base": 16183.0,
+      "base": 15977.0,
       "head": 15977.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "TripleTOF Plasma 008 (DDA)",
-      "readme_col": "1% PSMs (0.15.0 -> 0.16.0)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_plasma008.pf_T",
-      "base": 4606.0,
+      "base": 4513.0,
       "head": 4513.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda.ttof_plasma008.pg_T",
-      "base": 310.0,
+      "base": 308.0,
       "head": 308.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "TripleTOF Plasma 008 (DDA)",
-      "readme_col": "1% Protein Groups",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_plasma008.psm_eFDP",
-      "base": 0.2469,
+      "base": 0.275,
       "head": 0.275,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "TripleTOF Plasma 008 (DDA)",
-      "readme_col": "PSM eFDP (%)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_plasma008.pf_eFDP",
-      "base": 0.3035,
+      "base": 0.1329,
       "head": 0.1329,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.ttof_plasma008.pg_eFDP",
-      "base": 1.2821,
+      "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda.ttof_plasma008.wall_s",
-      "base": 54.92,
-      "head": 49.59,
+      "base": 49.6,
+      "head": 50.29,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "TripleTOF Plasma 008 (DDA)",
-      "readme_col": "Wall Time (s)",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda.ttof_plasma008.vmhwm_mb",
-      "base": 4873.06,
-      "head": 4848.51,
+      "base": 4846.26,
+      "head": 4884.41,
       "higher_is_better": false,
       "spread": 0.0
     },
@@ -1087,17 +961,17 @@
     },
     {
       "name": "dia_own.low_input_tims1.p1_T",
-      "base": 7950.0,
+      "base": 8151.0,
       "head": 8151.0,
       "higher_is_better": true,
       "spread": 0.0,
       "readme_row": "Low-input timsTOF (single-run)",
-      "readme_col": "1% Precursors (0.15.0 -> 0.16.0)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
       "readme_index": 1
     },
     {
       "name": "dia_own.low_input_tims1.pg_T",
-      "base": 1665.0,
+      "base": 1795.0,
       "head": 1795.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -1121,8 +995,8 @@
     },
     {
       "name": "dia_own.low_input_tims1.wall_s",
-      "base": 1478.24,
-      "head": 1783.33,
+      "base": 1791.74,
+      "head": 1779.46,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Low-input timsTOF (single-run)",
@@ -1131,8 +1005,8 @@
     },
     {
       "name": "dia_own.low_input_tims1.vmhwm_mb",
-      "base": 31754.88,
-      "head": 32157.46,
+      "base": 31644.53,
+      "head": 29826.96,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Low-input timsTOF (single-run)",
@@ -1141,17 +1015,17 @@
     },
     {
       "name": "dia_own.low_input_tims2.p1_T",
-      "base": 10784.0,
+      "base": 11079.0,
       "head": 11079.0,
       "higher_is_better": true,
       "spread": 0.0,
       "readme_row": "Low-input timsTOF (2-run free)",
-      "readme_col": "1% Precursors (0.15.0 -> 0.16.0)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
       "readme_index": 1
     },
     {
       "name": "dia_own.low_input_tims2.pg_T",
-      "base": 2087.0,
+      "base": 2215.0,
       "head": 2215.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -1175,8 +1049,8 @@
     },
     {
       "name": "dia_own.low_input_tims2.wall_s",
-      "base": 3418.19,
-      "head": 4045.96,
+      "base": 4053.06,
+      "head": 3968.12,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Low-input timsTOF (2-run free)",
@@ -1185,8 +1059,8 @@
     },
     {
       "name": "dia_own.low_input_tims2.vmhwm_mb",
-      "base": 35975.89,
-      "head": 36279.92,
+      "base": 36135.53,
+      "head": 34772.26,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Low-input timsTOF (2-run free)",
@@ -1195,38 +1069,38 @@
     },
     {
       "name": "dia_own.low_input_tims2.p1_global",
-      "base": 10116.0,
+      "base": 10448.0,
       "head": 10448.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dia_own.low_input_tims2.p1_complete",
-      "base": 6901.0,
+      "base": 7227.0,
       "head": 7227.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dia_own.low_input_tims2.mean_jaccard",
-      "base": 0.6822,
+      "base": 0.6917,
       "head": 0.6917,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dia_own.pb_plasma1.p1_T",
-      "base": 5716.0,
+      "base": 5638.0,
       "head": 5638.0,
       "higher_is_better": true,
       "spread": 0.0,
       "readme_row": "Plasma, timsTOF (library-free)",
-      "readme_col": "1% Precursors (0.15.0 -> 0.16.0)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
       "readme_index": 1
     },
     {
       "name": "dia_own.pb_plasma1.pg_T",
-      "base": 375.0,
+      "base": 386.0,
       "head": 386.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -1250,8 +1124,8 @@
     },
     {
       "name": "dia_own.pb_plasma1.wall_s",
-      "base": 512.26,
-      "head": 600.3,
+      "base": 574.65,
+      "head": 559.27,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Plasma, timsTOF (library-free)",
@@ -1260,8 +1134,8 @@
     },
     {
       "name": "dia_own.pb_plasma1.vmhwm_mb",
-      "base": 11399.8,
-      "head": 12575.79,
+      "base": 12460.45,
+      "head": 12349.81,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Plasma, timsTOF (library-free)",
@@ -1270,21 +1144,21 @@
     },
     {
       "name": "dia_own.pb_single1.p1_T",
-      "base": 38912.0,
+      "base": 39005.0,
       "head": 39005.0,
       "higher_is_better": true,
       "spread": 0.0,
-      "readme_row": "Single-cell Orbitrap (library-free)",
-      "readme_col": "1% Precursors (0.15.0 -> 0.16.0)",
+      "readme_row": "250 pg human + yeast, Orbitrap (library-free)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
       "readme_index": 1
     },
     {
       "name": "dia_own.pb_single1.pg_T",
-      "base": 7720.0,
+      "base": 7779.0,
       "head": 7779.0,
       "higher_is_better": true,
       "spread": 0.0,
-      "readme_row": "Single-cell Orbitrap (library-free)",
+      "readme_row": "250 pg human + yeast, Orbitrap (library-free)",
       "readme_col": "1% Protein Groups",
       "readme_index": 1
     },
@@ -1304,37 +1178,37 @@
     },
     {
       "name": "dia_own.pb_single1.wall_s",
-      "base": 280.18,
-      "head": 332.65,
+      "base": 324.77,
+      "head": 324.76,
       "higher_is_better": false,
       "spread": 0.0,
-      "readme_row": "Single-cell Orbitrap (library-free)",
+      "readme_row": "250 pg human + yeast, Orbitrap (library-free)",
       "readme_col": "Wall Time (s)",
       "readme_index": 1
     },
     {
       "name": "dia_own.pb_single1.vmhwm_mb",
-      "base": 6575.83,
-      "head": 6210.65,
+      "base": 6218.96,
+      "head": 6393.27,
       "higher_is_better": false,
       "spread": 0.0,
-      "readme_row": "Single-cell Orbitrap (library-free)",
+      "readme_row": "250 pg human + yeast, Orbitrap (library-free)",
       "readme_col": "Peak RSS (MiB)",
       "readme_index": 1
     },
     {
       "name": "dia_own.pb_astral1.p1_T",
-      "base": 114548.0,
+      "base": 115730.0,
       "head": 115730.0,
       "higher_is_better": true,
       "spread": 0.0,
       "readme_row": "Astral 1-run (library-free)",
-      "readme_col": "1% Precursors (0.15.0 -> 0.16.0)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
       "readme_index": 1
     },
     {
       "name": "dia_own.pb_astral1.pg_T",
-      "base": 10638.0,
+      "base": 10661.0,
       "head": 10661.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -1358,8 +1232,8 @@
     },
     {
       "name": "dia_own.pb_astral1.wall_s",
-      "base": 420.28,
-      "head": 528.0,
+      "base": 521.36,
+      "head": 514.55,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Astral 1-run (library-free)",
@@ -1368,8 +1242,8 @@
     },
     {
       "name": "dia_own.pb_astral1.vmhwm_mb",
-      "base": 16116.56,
-      "head": 16262.85,
+      "base": 16286.21,
+      "head": 16335.63,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Astral 1-run (library-free)",
@@ -1378,17 +1252,17 @@
     },
     {
       "name": "dia_own.pb_aif1.p1_T",
-      "base": 89534.0,
+      "base": 90321.0,
       "head": 90321.0,
       "higher_is_better": true,
       "spread": 0.0,
       "readme_row": "AIF 1-run (library-free)",
-      "readme_col": "1% Precursors (0.15.0 -> 0.16.0)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
       "readme_index": 1
     },
     {
       "name": "dia_own.pb_aif1.pg_T",
-      "base": 8701.0,
+      "base": 8736.0,
       "head": 8736.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -1412,8 +1286,8 @@
     },
     {
       "name": "dia_own.pb_aif1.wall_s",
-      "base": 372.57,
-      "head": 474.51,
+      "base": 468.54,
+      "head": 467.35,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "AIF 1-run (library-free)",
@@ -1422,8 +1296,8 @@
     },
     {
       "name": "dia_own.pb_aif1.vmhwm_mb",
-      "base": 16116.56,
-      "head": 16262.85,
+      "base": 16286.21,
+      "head": 16335.63,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "AIF 1-run (library-free)",
@@ -1432,17 +1306,17 @@
     },
     {
       "name": "dia_own.pb_zeno1.p1_T",
-      "base": 80718.0,
+      "base": 82792.0,
       "head": 82792.0,
       "higher_is_better": true,
       "spread": 0.0,
       "readme_row": "HYE, ZenoTOF (library-free)",
-      "readme_col": "1% Precursors (0.15.0 -> 0.16.0)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
       "readme_index": 1
     },
     {
       "name": "dia_own.pb_zeno1.pg_T",
-      "base": 8248.0,
+      "base": 8398.0,
       "head": 8398.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -1466,8 +1340,8 @@
     },
     {
       "name": "dia_own.pb_zeno1.wall_s",
-      "base": 539.5,
-      "head": 678.46,
+      "base": 647.95,
+      "head": 630.56,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "HYE, ZenoTOF (library-free)",
@@ -1476,8 +1350,8 @@
     },
     {
       "name": "dia_own.pb_zeno1.vmhwm_mb",
-      "base": 12485.02,
-      "head": 13046.43,
+      "base": 12960.5,
+      "head": 13847.08,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "HYE, ZenoTOF (library-free)",
@@ -1486,17 +1360,17 @@
     },
     {
       "name": "dia_own.hela_own.p1_T",
-      "base": 102838.0,
+      "base": 102996.0,
       "head": 102996.0,
       "higher_is_better": true,
       "spread": 0.0,
       "readme_row": "HeLa Orbitrap (library-free)",
-      "readme_col": "1% Precursors (0.15.0 -> 0.16.0)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
       "readme_index": 1
     },
     {
       "name": "dia_own.hela_own.pg_T",
-      "base": 6571.0,
+      "base": 6567.0,
       "head": 6567.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -1506,22 +1380,22 @@
     },
     {
       "name": "dia_own.hela_own.p1_eFDP",
-      "base": 0.0214,
+      "base": 0.0311,
       "head": 0.0311,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.hela_own.pg_eFDP",
-      "base": 1.7798,
+      "base": 2.0199,
       "head": 2.0199,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.hela_own.wall_s",
-      "base": 634.48,
-      "head": 837.31,
+      "base": 833.09,
+      "head": 791.17,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "HeLa Orbitrap (library-free)",
@@ -1530,8 +1404,8 @@
     },
     {
       "name": "dia_own.hela_own.vmhwm_mb",
-      "base": 13976.75,
-      "head": 12970.2,
+      "base": 13098.91,
+      "head": 13006.02,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "HeLa Orbitrap (library-free)",
@@ -1540,17 +1414,17 @@
     },
     {
       "name": "dia_own.mouse_own.p1_T",
-      "base": 110523.0,
+      "base": 111779.0,
       "head": 111779.0,
       "higher_is_better": true,
       "spread": 0.0,
       "readme_row": "Mouse Orbitrap (library-free)",
-      "readme_col": "1% Precursors (0.15.0 -> 0.16.0)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
       "readme_index": 1
     },
     {
       "name": "dia_own.mouse_own.pg_T",
-      "base": 7015.0,
+      "base": 7066.0,
       "head": 7066.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -1560,22 +1434,22 @@
     },
     {
       "name": "dia_own.mouse_own.p1_eFDP",
-      "base": 0.0199,
+      "base": 0.0233,
       "head": 0.0233,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.mouse_own.pg_eFDP",
-      "base": 1.1339,
+      "base": 1.489,
       "head": 1.489,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.mouse_own.wall_s",
-      "base": 708.5,
-      "head": 967.61,
+      "base": 930.13,
+      "head": 908.81,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Mouse Orbitrap (library-free)",
@@ -1584,8 +1458,8 @@
     },
     {
       "name": "dia_own.mouse_own.vmhwm_mb",
-      "base": 11271.44,
-      "head": 11618.27,
+      "base": 11621.93,
+      "head": 11401.9,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Mouse Orbitrap (library-free)",
@@ -1594,17 +1468,17 @@
     },
     {
       "name": "dia_own.swath_own.p1_T",
-      "base": 27138.0,
+      "base": 27522.0,
       "head": 27522.0,
       "higher_is_better": true,
       "spread": 0.0,
       "readme_row": "Kidney, SWATH (library-free)",
-      "readme_col": "1% Precursors (0.15.0 -> 0.16.0)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
       "readme_index": 1
     },
     {
       "name": "dia_own.swath_own.pg_T",
-      "base": 2601.0,
+      "base": 2649.0,
       "head": 2649.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -1614,22 +1488,22 @@
     },
     {
       "name": "dia_own.swath_own.p1_eFDP",
-      "base": 0.0221,
+      "base": 0.0073,
       "head": 0.0073,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.swath_own.pg_eFDP",
-      "base": 0.766,
+      "base": 0.7522,
       "head": 0.7522,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.swath_own.wall_s",
-      "base": 1098.85,
-      "head": 1301.25,
+      "base": 1300.33,
+      "head": 1285.93,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Kidney, SWATH (library-free)",
@@ -1638,8 +1512,8 @@
     },
     {
       "name": "dia_own.swath_own.vmhwm_mb",
-      "base": 10328.09,
-      "head": 13431.32,
+      "base": 13307.17,
+      "head": 13418.75,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Kidney, SWATH (library-free)",
@@ -1648,17 +1522,17 @@
     },
     {
       "name": "dia_own.ecoli_own.p1_T",
-      "base": 13103.0,
+      "base": 13176.0,
       "head": 13176.0,
       "higher_is_better": true,
       "spread": 0.0,
       "readme_row": "E. coli Orbitrap (library-free)",
-      "readme_col": "1% Precursors (0.15.0 -> 0.16.0)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
       "readme_index": 1
     },
     {
       "name": "dia_own.ecoli_own.pg_T",
-      "base": 1561.0,
+      "base": 1566.0,
       "head": 1566.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -1668,22 +1542,22 @@
     },
     {
       "name": "dia_own.ecoli_own.p1_eFDP",
-      "base": 0.4265,
+      "base": 0.4241,
       "head": 0.4241,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.ecoli_own.pg_eFDP",
-      "base": 3.5242,
+      "base": 4.3723,
       "head": 4.3723,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.ecoli_own.wall_s",
-      "base": 98.81,
-      "head": 129.68,
+      "base": 130.25,
+      "head": 130.29,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "E. coli Orbitrap (library-free)",
@@ -1692,8 +1566,8 @@
     },
     {
       "name": "dia_own.ecoli_own.vmhwm_mb",
-      "base": 10328.09,
-      "head": 13431.32,
+      "base": 13307.17,
+      "head": 13418.75,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "E. coli Orbitrap (library-free)",
@@ -1702,31 +1576,31 @@
     },
     {
       "name": "dia_own.aif_6run.p1_T",
-      "base": 111147.0,
+      "base": 112372.0,
       "head": 112372.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "AIF 6-run (library-free DIA)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
+      "readme_index": 1
     },
     {
       "name": "dia_own.aif_6run.p1_global",
-      "base": 98256.0,
+      "base": 99325.0,
       "head": 99325.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dia_own.aif_6run.p1_complete",
-      "base": 74773.0,
+      "base": 75097.0,
       "head": 75097.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "AIF 6-run (library-free DIA)",
-      "readme_col": "Complete Precursors",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dia_own.aif_6run.pg_T",
-      "base": 9492.0,
+      "base": 9657.0,
       "head": 9657.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -1736,60 +1610,57 @@
     },
     {
       "name": "dia_own.aif_6run.mean_jaccard",
-      "base": 0.8783,
+      "base": 0.8754,
       "head": 0.8754,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dia_own.aif_6run.human_bias",
-      "base": 0.0635,
+      "base": 0.0017,
       "head": 0.0017,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "AIF 6-run (library-free DIA)",
-      "readme_col": "Human Ratio Bias",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dia_own.aif_6run.human_iqr",
-      "base": 0.1191,
+      "base": 0.1199,
       "head": 0.1199,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.aif_6run.yeast_bias",
-      "base": 0.0029,
+      "base": 0.064,
       "head": 0.064,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.aif_6run.yeast_iqr",
-      "base": 0.1974,
+      "base": 0.2002,
       "head": 0.2002,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.aif_6run.ecoli_bias",
-      "base": 0.1304,
+      "base": 0.182,
       "head": 0.182,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.aif_6run.ecoli_iqr",
-      "base": 0.5571,
+      "base": 0.5741,
       "head": 0.5741,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.aif_6run.wall_s",
-      "base": 2053.8,
-      "head": 2144.5,
+      "base": 2155.12,
+      "head": 2099.75,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "AIF 6-run (library-free DIA)",
@@ -1798,38 +1669,41 @@
     },
     {
       "name": "dia_own.aif_6run.vmhwm_mb",
-      "base": 12668.6,
-      "head": 12912.94,
+      "base": 12731.39,
+      "head": 11848.08,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "AIF 6-run (library-free DIA)",
+      "readme_col": "Peak RSS (MiB)",
+      "readme_index": 1
     },
     {
       "name": "dia_own.astral_6run.p1_T",
-      "base": 144968.0,
+      "base": 146910.0,
       "head": 146910.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "Astral 6-run (library-free DIA)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
+      "readme_index": 1
     },
     {
       "name": "dia_own.astral_6run.p1_global",
-      "base": 135211.0,
+      "base": 137147.0,
       "head": 137147.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dia_own.astral_6run.p1_complete",
-      "base": 104874.0,
+      "base": 105885.0,
       "head": 105885.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "Astral 6-run (library-free DIA)",
-      "readme_col": "Complete Precursors",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dia_own.astral_6run.pg_T",
-      "base": 11893.0,
+      "base": 11870.0,
       "head": 11870.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -1839,45 +1713,42 @@
     },
     {
       "name": "dia_own.astral_6run.mean_jaccard",
-      "base": 0.8981,
+      "base": 0.8968,
       "head": 0.8968,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dia_own.astral_6run.human_bias",
-      "base": 0.0469,
+      "base": 0.0018,
       "head": 0.0018,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "Astral 6-run (library-free DIA)",
-      "readme_col": "Human Ratio Bias",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dia_own.astral_6run.human_iqr",
-      "base": 0.1356,
+      "base": 0.1353,
       "head": 0.1353,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.astral_6run.yeast_bias",
-      "base": 0.2232,
+      "base": 0.1819,
       "head": 0.1819,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.astral_6run.yeast_iqr",
-      "base": 0.2978,
+      "base": 0.3127,
       "head": 0.3127,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_own.astral_6run.ecoli_bias",
-      "base": 0.4088,
+      "base": 0.509,
       "head": 0.509,
       "higher_is_better": false,
       "spread": 0.0
@@ -1891,8 +1762,8 @@
     },
     {
       "name": "dia_own.astral_6run.wall_s",
-      "base": 2464.34,
-      "head": 2657.44,
+      "base": 2607.74,
+      "head": 2497.98,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Astral 6-run (library-free DIA)",
@@ -1901,24 +1772,33 @@
     },
     {
       "name": "dia_own.astral_6run.vmhwm_mb",
-      "base": 18950.98,
-      "head": 19013.73,
+      "base": 18984.85,
+      "head": 18864.29,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "Astral 6-run (library-free DIA)",
+      "readme_col": "Peak RSS (MiB)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.hela_lib.p1_T",
       "base": 74306.0,
       "head": 74306.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "HeLa Orbitrap (library DIA)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.hela_lib.pg_T",
-      "base": 6614.0,
+      "base": 6607.0,
       "head": 6607.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "HeLa Orbitrap (library DIA)",
+      "readme_col": "1% Protein Groups",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.hela_lib.p1_eFDP",
@@ -1936,38 +1816,50 @@
     },
     {
       "name": "dia_lib.hela_lib.pg_eFDP",
-      "base": 2.3607,
+      "base": 2.6288,
       "head": 2.6288,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_lib.hela_lib.wall_s",
-      "base": 164.29,
-      "head": 164.43,
+      "base": 164.93,
+      "head": 153.58,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "HeLa Orbitrap (library DIA)",
+      "readme_col": "Wall Time (s)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.hela_lib.vmhwm_mb",
-      "base": 8256.41,
-      "head": 8383.51,
+      "base": 8238.28,
+      "head": 8309.72,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "HeLa Orbitrap (library DIA)",
+      "readme_col": "Peak RSS (MiB)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.mouse_lib.p1_T",
       "base": 78914.0,
       "head": 78914.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "Mouse Orbitrap (library DIA)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.mouse_lib.pg_T",
-      "base": 7084.0,
+      "base": 7105.0,
       "head": 7105.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "Mouse Orbitrap (library DIA)",
+      "readme_col": "1% Protein Groups",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.mouse_lib.p1_eFDP",
@@ -1985,38 +1877,50 @@
     },
     {
       "name": "dia_lib.mouse_lib.pg_eFDP",
-      "base": 1.9569,
+      "base": 2.4468,
       "head": 2.4468,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_lib.mouse_lib.wall_s",
-      "base": 169.74,
-      "head": 170.79,
+      "base": 170.34,
+      "head": 167.91,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "Mouse Orbitrap (library DIA)",
+      "readme_col": "Wall Time (s)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.mouse_lib.vmhwm_mb",
-      "base": 8256.41,
-      "head": 8383.51,
+      "base": 8238.28,
+      "head": 8309.72,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "Mouse Orbitrap (library DIA)",
+      "readme_col": "Peak RSS (MiB)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.swath_lib.p1_T",
       "base": 21970.0,
       "head": 21970.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "Kidney, SWATH (library DIA)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.swath_lib.pg_T",
-      "base": 2618.0,
+      "base": 2621.0,
       "head": 2621.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "Kidney, SWATH (library DIA)",
+      "readme_col": "1% Protein Groups",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.swath_lib.p1_eFDP",
@@ -2034,38 +1938,50 @@
     },
     {
       "name": "dia_lib.swath_lib.pg_eFDP",
-      "base": 1.0638,
+      "base": 1.2135,
       "head": 1.2135,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_lib.swath_lib.wall_s",
-      "base": 228.69,
-      "head": 232.17,
+      "base": 231.65,
+      "head": 220.64,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "Kidney, SWATH (library DIA)",
+      "readme_col": "Wall Time (s)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.swath_lib.vmhwm_mb",
-      "base": 5873.53,
-      "head": 5881.04,
+      "base": 5809.2,
+      "head": 5987.23,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "Kidney, SWATH (library DIA)",
+      "readme_col": "Peak RSS (MiB)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.ecoli_lib.p1_T",
       "base": 11079.0,
       "head": 11079.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "E. coli Orbitrap (library DIA)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.ecoli_lib.pg_T",
-      "base": 1562.0,
+      "base": 1572.0,
       "head": 1572.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "E. coli Orbitrap (library DIA)",
+      "readme_col": "1% Protein Groups",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.ecoli_lib.p1_eFDP",
@@ -2083,52 +1999,58 @@
     },
     {
       "name": "dia_lib.ecoli_lib.pg_eFDP",
-      "base": 4.2607,
+      "base": 4.1121,
       "head": 4.1121,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_lib.ecoli_lib.wall_s",
-      "base": 33.16,
-      "head": 32.87,
+      "base": 33.09,
+      "head": 32.01,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "E. coli Orbitrap (library DIA)",
+      "readme_col": "Wall Time (s)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.ecoli_lib.vmhwm_mb",
-      "base": 8256.41,
-      "head": 8383.51,
+      "base": 8238.28,
+      "head": 8309.72,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "E. coli Orbitrap (library DIA)",
+      "readme_col": "Peak RSS (MiB)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.exploris4.p1_T",
       "base": 65392.0,
       "head": 65392.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "Exploris 4-run (library DIA)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.exploris4.p1_global",
-      "base": 61123.0,
+      "base": 61133.0,
       "head": 61133.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dia_lib.exploris4.p1_complete",
-      "base": 49813.0,
+      "base": 49858.0,
       "head": 49858.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "Exploris 4-run (library DIA)",
-      "readme_col": "Complete Precursors",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dia_lib.exploris4.pg_T",
-      "base": 8049.0,
+      "base": 8103.0,
       "head": 8103.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -2152,67 +2074,64 @@
     },
     {
       "name": "dia_lib.exploris4.pg_eFDP",
-      "base": 1.6755,
+      "base": 1.713,
       "head": 1.713,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_lib.exploris4.mean_jaccard",
-      "base": 0.8879,
+      "base": 0.8882,
       "head": 0.8882,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dia_lib.exploris4.quant_human_bias",
-      "base": 0.0134,
+      "base": 0.0183,
       "head": 0.0183,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "Exploris 4-run (library DIA)",
-      "readme_col": "Human Ratio Bias",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dia_lib.exploris4.quant_human_iqr",
-      "base": 0.1971,
+      "base": 0.1976,
       "head": 0.1976,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_lib.exploris4.quant_yeast_bias",
-      "base": 0.2678,
+      "base": 0.2585,
       "head": 0.2585,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_lib.exploris4.quant_yeast_iqr",
-      "base": 0.9331,
+      "base": 0.9743,
       "head": 0.9743,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_lib.exploris4.quant_ecoli_bias",
-      "base": 0.4853,
+      "base": 0.4818,
       "head": 0.4818,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_lib.exploris4.quant_ecoli_iqr",
-      "base": 1.2973,
+      "base": 1.3093,
       "head": 1.3093,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dia_lib.exploris4.wall_s",
-      "base": 565.52,
-      "head": 570.21,
+      "base": 574.15,
+      "head": 538.05,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Exploris 4-run (library DIA)",
@@ -2221,87 +2140,99 @@
     },
     {
       "name": "dia_lib.exploris4.vmhwm_mb",
-      "base": 6007.93,
-      "head": 6022.46,
+      "base": 6057.12,
+      "head": 6279.8,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "Exploris 4-run (library DIA)",
+      "readme_col": "Peak RSS (MiB)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.tims_pasef.p1_T",
-      "base": 73455.0,
+      "base": 73185.0,
       "head": 73185.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "HeLa 4-run 4D diaPASEF (library)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.tims_pasef.p1_global",
-      "base": 65129.0,
+      "base": 65154.0,
       "head": 65154.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dia_lib.tims_pasef.p1_complete",
-      "base": 59676.0,
+      "base": 59725.0,
       "head": 59725.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dia_lib.tims_pasef.pg_T",
-      "base": 7080.0,
+      "base": 6961.0,
       "head": 6961.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "HeLa 4-run 4D diaPASEF (library)",
+      "readme_col": "1% Protein Groups",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.tims_pasef.mean_jaccard",
-      "base": 0.9545,
+      "base": 0.9548,
       "head": 0.9548,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dia_lib.tims_pasef.wall_s",
-      "base": 548.69,
-      "head": 563.24,
+      "base": 561.34,
+      "head": 489.53,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "HeLa 4-run 4D diaPASEF (library)",
+      "readme_col": "Wall Time (s)",
+      "readme_index": 1
     },
     {
       "name": "dia_lib.tims_pasef.vmhwm_mb",
-      "base": 14355.59,
-      "head": 13916.8,
+      "base": 13857.13,
+      "head": 7637.58,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "HeLa 4-run 4D diaPASEF (library)",
+      "readme_col": "Peak RSS (MiB)",
+      "readme_index": 1
     },
     {
       "name": "dda_multi.qe_6run.prec_total",
-      "base": 109852.0,
+      "base": 108559.0,
       "head": 108559.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda_multi.qe_6run.prec_complete",
-      "base": 56350.0,
+      "base": 56290.0,
       "head": 56290.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "QE 6-run (DDA)",
-      "readme_col": "Complete Precursors",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda_multi.qe_6run.prec_ms2_complete",
-      "base": 40925.0,
+      "base": 40797.0,
       "head": 40797.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda_multi.qe_6run.pg_T",
-      "base": 8876.0,
+      "base": 8864.0,
       "head": 8864.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -2311,67 +2242,64 @@
     },
     {
       "name": "dda_multi.qe_6run.n_prot_complete",
-      "base": 6230.0,
+      "base": 6216.0,
       "head": 6216.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda_multi.qe_6run.prec_jaccard",
-      "base": 0.7463,
+      "base": 0.7498,
       "head": 0.7498,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda_multi.qe_6run.human_bias",
-      "base": 0.068,
+      "base": 0.0155,
       "head": 0.0155,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "QE 6-run (DDA)",
-      "readme_col": "Human Ratio Bias",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda_multi.qe_6run.human_iqr",
-      "base": 0.167,
+      "base": 0.1636,
       "head": 0.1636,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda_multi.qe_6run.yeast_bias",
-      "base": 0.1739,
+      "base": 0.1146,
       "head": 0.1146,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda_multi.qe_6run.yeast_iqr",
-      "base": 0.379,
+      "base": 0.3731,
       "head": 0.3731,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda_multi.qe_6run.ecoli_bias",
-      "base": 0.4925,
+      "base": 0.5221,
       "head": 0.5221,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda_multi.qe_6run.ecoli_iqr",
-      "base": 1.255,
+      "base": 1.141,
       "head": 1.141,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda_multi.qe_6run.wall_s",
-      "base": 535.78,
-      "head": 505.27,
+      "base": 515.4,
+      "head": 508.33,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "QE 6-run (DDA)",
@@ -2380,38 +2308,38 @@
     },
     {
       "name": "dda_multi.qe_6run.vmhwm_mb",
-      "base": 6221.32,
-      "head": 6251.07,
+      "base": 6243.44,
+      "head": 6240.92,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "QE 6-run (DDA)",
+      "readme_col": "Peak RSS (MiB)",
+      "readme_index": 1
     },
     {
       "name": "dda_multi.astral_6run.prec_total",
-      "base": 81749.0,
+      "base": 81434.0,
       "head": 81434.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda_multi.astral_6run.prec_complete",
-      "base": 47086.0,
+      "base": 46689.0,
       "head": 46689.0,
       "higher_is_better": true,
-      "spread": 0.0,
-      "readme_row": "Astral 6-run (DDA)",
-      "readme_col": "Complete Precursors",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda_multi.astral_6run.prec_ms2_complete",
-      "base": 33552.0,
+      "base": 33567.0,
       "head": 33567.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda_multi.astral_6run.pg_T",
-      "base": 6923.0,
+      "base": 6841.0,
       "head": 6841.0,
       "higher_is_better": true,
       "spread": 0.0,
@@ -2421,67 +2349,64 @@
     },
     {
       "name": "dda_multi.astral_6run.n_prot_complete",
-      "base": 4840.0,
+      "base": 4801.0,
       "head": 4801.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda_multi.astral_6run.prec_jaccard",
-      "base": 0.7851,
+      "base": 0.7836,
       "head": 0.7836,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "dda_multi.astral_6run.human_bias",
-      "base": 0.0383,
+      "base": 0.003,
       "head": 0.003,
       "higher_is_better": false,
-      "spread": 0.0,
-      "readme_row": "Astral 6-run (DDA)",
-      "readme_col": "Human Ratio Bias",
-      "readme_index": 1
+      "spread": 0.0
     },
     {
       "name": "dda_multi.astral_6run.human_iqr",
-      "base": 0.167,
+      "base": 0.1646,
       "head": 0.1646,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda_multi.astral_6run.yeast_bias",
-      "base": 0.0983,
+      "base": 0.0543,
       "head": 0.0543,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda_multi.astral_6run.yeast_iqr",
-      "base": 0.2971,
+      "base": 0.2758,
       "head": 0.2758,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda_multi.astral_6run.ecoli_bias",
-      "base": 0.218,
+      "base": 0.2493,
       "head": 0.2493,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda_multi.astral_6run.ecoli_iqr",
-      "base": 1.0983,
+      "base": 1.0811,
       "head": 1.0811,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "dda_multi.astral_6run.wall_s",
-      "base": 731.44,
-      "head": 627.8,
+      "base": 607.53,
+      "head": 605.03,
       "higher_is_better": false,
       "spread": 0.0,
       "readme_row": "Astral 6-run (DDA)",
@@ -2490,10 +2415,13 @@
     },
     {
       "name": "dda_multi.astral_6run.vmhwm_mb",
-      "base": 8600.28,
-      "head": 8615.81,
+      "base": 8630.86,
+      "head": 8626.72,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "Astral 6-run (DDA)",
+      "readme_col": "Peak RSS (MiB)",
+      "readme_index": 1
     },
     {
       "name": "null_mbr.p1_T",
@@ -2504,7 +2432,7 @@
     },
     {
       "name": "null_mbr.pg_T",
-      "base": 9127.0,
+      "base": 9121.0,
       "head": 9121.0,
       "higher_is_better": true,
       "spread": 0.0
@@ -2518,155 +2446,155 @@
     },
     {
       "name": "null_mbr.pg_eFDP",
-      "base": 2.5314,
+      "base": 2.2762,
       "head": 2.2762,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "null_mbr.mbr_yeast_pct",
-      "base": 0.7536,
+      "base": 0.9752,
       "head": 0.9752,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "null_mbr.mbr_ecoli_pct",
-      "base": 0.4689,
+      "base": 0.6952,
       "head": 0.6952,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "null_mbr.mbr_entrap_pct",
-      "base": 47.3684,
+      "base": 44.186,
       "head": 44.186,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "null_mbr.mbr_entrap_hela",
-      "base": 18.0,
+      "base": 19.0,
       "head": 19.0,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "null_mbr.wall_s",
-      "base": 501.31,
-      "head": 506.75,
+      "base": 501.17,
+      "head": 465.52,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "null_mbr.vmhwm_mb",
-      "base": 7761.42,
-      "head": 7754.89,
+      "base": 7781.34,
+      "head": 7460.8,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "ptm.pool1_hcdot.psm_1pct",
-      "base": 346.0,
+      "base": 354.0,
       "head": 354.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "ptm.pool1_hcdot.sites_flr1",
-      "base": 213.0,
+      "base": 232.0,
       "head": 232.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "ptm.pool1_hcdot.sites_flr5",
-      "base": 270.0,
+      "base": 274.0,
       "head": 274.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "ptm.pool1_hcdot.wall_s",
-      "base": 0.36,
-      "head": 0.39,
+      "base": 0.39,
+      "head": 0.49,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "ptm.pool1_hcdot.vmhwm_mb",
-      "base": 219.12,
-      "head": 221.62,
+      "base": 221.08,
+      "head": 250.8,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "ptm.pool2_hcdot.psm_1pct",
-      "base": 433.0,
+      "base": 428.0,
       "head": 428.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "ptm.pool2_hcdot.sites_flr1",
-      "base": 237.0,
+      "base": 241.0,
       "head": 241.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "ptm.pool2_hcdot.sites_flr5",
-      "base": 286.0,
+      "base": 289.0,
       "head": 289.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "ptm.pool2_hcdot.wall_s",
-      "base": 0.41,
-      "head": 0.47,
+      "base": 0.48,
+      "head": 0.57,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "ptm.pool2_hcdot.vmhwm_mb",
-      "base": 249.88,
-      "head": 251.12,
+      "base": 253.0,
+      "head": 286.68,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "ptm.pool3_hcdot.psm_1pct",
-      "base": 379.0,
+      "base": 353.0,
       "head": 353.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "ptm.pool3_hcdot.sites_flr1",
-      "base": 179.0,
+      "base": 183.0,
       "head": 183.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "ptm.pool3_hcdot.sites_flr5",
-      "base": 222.0,
+      "base": 224.0,
       "head": 224.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "ptm.pool3_hcdot.wall_s",
-      "base": 0.33,
-      "head": 0.42,
+      "base": 0.43,
+      "head": 0.51,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "ptm.pool3_hcdot.vmhwm_mb",
-      "base": 254.11,
-      "head": 255.0,
+      "base": 253.76,
+      "head": 300.34,
       "higher_is_better": false,
       "spread": 0.0
     },
@@ -2679,8 +2607,8 @@
     },
     {
       "name": "ptm.unmod_yeast.wall_s",
-      "base": 12.01,
-      "head": 12.75,
+      "base": 12.34,
+      "head": 12.35,
       "higher_is_better": false,
       "spread": 0.0
     },
@@ -2689,11 +2617,14 @@
       "base": 4316.0,
       "head": 4316.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "DIAphos Modified (PTM DIA)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
+      "readme_index": 1
     },
     {
       "name": "ptm.diaphos_mod.pg_T",
-      "base": 1119.0,
+      "base": 1130.0,
       "head": 1130.0,
       "higher_is_better": true,
       "spread": 0.0
@@ -2714,43 +2645,46 @@
     },
     {
       "name": "ptm.diaphos_mod.sites_flr1",
-      "base": 1507.0,
+      "base": 1411.0,
       "head": 1411.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "ptm.diaphos_mod.sites_flr1_eFDP",
-      "base": 1.0161,
+      "base": 0.543,
       "head": 0.543,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "ptm.diaphos_mod.sites_flr5",
-      "base": 2121.0,
+      "base": 1911.0,
       "head": 1911.0,
       "higher_is_better": true,
       "spread": 0.0
     },
     {
       "name": "ptm.diaphos_mod.sites_flr5_eFDP",
-      "base": 3.5977,
+      "base": 2.0007,
       "head": 2.0007,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "ptm.diaphos_mod.wall_s",
-      "base": 29.59,
-      "head": 30.23,
+      "base": 28.68,
+      "head": 27.12,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "DIAphos Modified (PTM DIA)",
+      "readme_col": "Wall Time (s)",
+      "readme_index": 1
     },
     {
       "name": "ptm.diaphos_mod.vmhwm_mb",
-      "base": 2238.8,
-      "head": 2284.74,
+      "base": 2243.49,
+      "head": 2304.52,
       "higher_is_better": false,
       "spread": 0.0
     },
@@ -2759,11 +2693,14 @@
       "base": 676.0,
       "head": 676.0,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "DIAphos Plain (PTM DIA)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
+      "readme_index": 1
     },
     {
       "name": "ptm.diaphos_plain.pg_T",
-      "base": 219.0,
+      "base": 220.0,
       "head": 220.0,
       "higher_is_better": true,
       "spread": 0.0
@@ -2777,56 +2714,59 @@
     },
     {
       "name": "ptm.diaphos_plain.wall_s",
-      "base": 132.24,
-      "head": 137.79,
+      "base": 128.42,
+      "head": 121.14,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": 0.0,
+      "readme_row": "DIAphos Plain (PTM DIA)",
+      "readme_col": "Wall Time (s)",
+      "readme_index": 1
     },
     {
       "name": "ptm.diaphos_plain.vmhwm_mb",
-      "base": 7956.76,
-      "head": 7876.45,
+      "base": 7923.41,
+      "head": 8043.42,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "quant_stress.asym_25pct_max_err",
-      "base": 0.07215,
+      "base": 0.0197,
       "head": 0.0197,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "quant_stress.asym_35pct_max_err",
-      "base": 0.12423,
+      "base": 0.01544,
       "head": 0.01544,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "quant_stress.asym_45pct_max_err",
-      "base": 0.23514,
+      "base": 0.01491,
       "head": 0.01491,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "quant_stress.tight_spike_in_30pct_abs_bias",
-      "base": 0.3469,
+      "base": 0.0659,
       "head": 0.0659,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "quant_stress.frustrated_cycle_max_err",
-      "base": 0.71023,
+      "base": 0.03963,
       "head": 0.03963,
       "higher_is_better": false,
       "spread": 0.0
     },
     {
       "name": "quant_stress.n1_contaminant_max_err",
-      "base": 0.37091,
+      "base": 0.01612,
       "head": 0.01612,
       "higher_is_better": false,
       "spread": 0.0
@@ -2883,7 +2823,7 @@
     },
     {
       "name": "null.c3_swath_5seed.flip_pg_pct",
-      "base": 15.152,
+      "base": 13.676,
       "head": 13.676,
       "higher_is_better": false,
       "spread": 0.0,
@@ -2910,7 +2850,7 @@
     },
     {
       "name": "null.c3_ecoli_5seed.flip_pg_pct",
-      "base": 8.333,
+      "base": 7.036,
       "head": 7.036,
       "higher_is_better": false,
       "spread": 0.0,
@@ -2919,7 +2859,7 @@
     },
     {
       "name": "null.c3_yeast_dda_5seed.sd_psm",
-      "base": 32.09,
+      "base": 32.61,
       "head": 32.61,
       "higher_is_better": false,
       "spread": 0.0,
@@ -2928,7 +2868,7 @@
     },
     {
       "name": "null.c3_yeast_dda_5seed.flip_psm_pct",
-      "base": 15.397,
+      "base": 14.762,
       "head": 14.762,
       "higher_is_better": false,
       "spread": 0.0,
@@ -2937,7 +2877,7 @@
     },
     {
       "name": "null.c3_yeast_dda_5seed.flip_pg_pct",
-      "base": 11.436,
+      "base": 11.237,
       "head": 11.237,
       "higher_is_better": false,
       "spread": 0.0,
@@ -3219,6 +3159,90 @@
         1000,
         2000
       ]
+    },
+    {
+      "name": "streaming.hela_12run.rss_n2_mb",
+      "base": 5973.23,
+      "head": 5886.85,
+      "higher_is_better": false,
+      "spread": 0.0,
+      "readme_row": "Peak RSS at 2 loads (MiB)",
+      "readme_col": "0.16.0 -> 0.17.0",
+      "readme_index": 1
+    },
+    {
+      "name": "streaming.hela_12run.rss_n6_mb",
+      "base": 6186.53,
+      "head": 6271.4,
+      "higher_is_better": false,
+      "spread": 0.0,
+      "readme_row": "Peak RSS at 6 loads (MiB)",
+      "readme_col": "0.16.0 -> 0.17.0",
+      "readme_index": 1
+    },
+    {
+      "name": "streaming.hela_12run.rss_n12_mb",
+      "base": 6787.66,
+      "head": 6339.64,
+      "higher_is_better": false,
+      "spread": 0.0,
+      "readme_row": "Peak RSS at 12 loads (MiB)",
+      "readme_col": "0.16.0 -> 0.17.0",
+      "readme_index": 1
+    },
+    {
+      "name": "streaming.hela_12run.mb_per_run",
+      "base": 81.44,
+      "head": 45.28,
+      "higher_is_better": false,
+      "spread": 0.0,
+      "readme_row": "2 -> 12 Load Memory Slope (MiB/run)",
+      "readme_col": "0.16.0 -> 0.17.0",
+      "readme_index": 1
+    },
+    {
+      "name": "streaming.hela_12run.wall_n2_s",
+      "base": 347.4,
+      "head": 333.83,
+      "higher_is_better": false,
+      "spread": 0.0
+    },
+    {
+      "name": "streaming.hela_12run.wall_n6_s",
+      "base": 1004.68,
+      "head": 928.18,
+      "higher_is_better": false,
+      "spread": 0.0
+    },
+    {
+      "name": "streaming.hela_12run.wall_n12_s",
+      "base": 2042.0,
+      "head": 1837.7,
+      "higher_is_better": false,
+      "spread": 0.0,
+      "readme_row": "12-load Wall Time (s)",
+      "readme_col": "0.16.0 -> 0.17.0",
+      "readme_index": 1
+    },
+    {
+      "name": "streaming.hela_12run.p1_T_n12",
+      "base": 74259.0,
+      "head": 74259.0,
+      "higher_is_better": true,
+      "spread": 0.0,
+      "readme_row": "HeLa 12-load DIA Scaling (library)",
+      "readme_col": "1% Precursors (0.16.0 -> 0.17.0)",
+      "readme_index": 1
+    },
+    {
+      "name": "streaming.hela_12run.pg_T_n12",
+      "base": 6614.0,
+      "head": 6614.0,
+      "higher_is_better": true,
+      "spread": 0.0,
+      "readme_row": "HeLa 12-load DIA Scaling (library)",
+      "readme_col": "1% Protein Groups",
+      "readme_index": 1
     }
   ]
 }

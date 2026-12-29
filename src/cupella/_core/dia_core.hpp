@@ -1,6 +1,7 @@
 #pragma once
 #include "chemistry.hpp"
 #include "mzml_reader.hpp"
+#include "tims_reader.hpp"
 #include "dda_core.hpp"
 #include "hgb_core.hpp"
 #include "ptm_core.hpp"
@@ -15,6 +16,7 @@
 #include <limits>
 #include <new>
 #include <utility>
+#include <type_traits>
 #include <vector>
 #include <unordered_map>
 #ifdef _OPENMP
@@ -187,57 +189,86 @@ struct MzInvertedIndex {
         for (size_t b = bin(lo), last = bin(hi); b <= last; ++b) {
             const double base = start(b);
             const float above = static_cast<float>(lo - base), below = static_cast<float>(hi - base);
+            const Peak* const beg = peak.data() + first[b];
             const Peak* const end = peak.data() + first[b + 1];
-            for (const Peak* p = std::partition_point(peak.data() + first[b], end, [&](const Peak& q) { return q.t < from; }); p != end && p->t < to; ++p)
+            if (beg == end || beg->t >= to || (end - 1)->t < from) continue;
+            const Peak* p0 = (from <= beg->t) ? beg : std::partition_point(beg, end, [&](const Peak& q) { return q.t < from; });
+            const Peak* p1 = (to > (end - 1)->t) ? end : std::partition_point(p0, end, [&](const Peak& q) { return q.t < to; });
+            for (const Peak* p = p0; p != p1; ++p)
                 if (p->above >= above && p->above <= below) f(*p, base + static_cast<double>(p->above));
         }
     }
 };
 
 // All threads fill the index, each with a stretch of time, so that every bin is in the order of time.
-inline MzInvertedIndex build_mz_inverted_index(const SpectraRun& run, const int32_t* scans, int64_t n_scans, int n_threads = 1) {
+inline MzInvertedIndex build_mz_inverted_index(
+    const SpectraRun& run, const int32_t* scans, int64_t n_scans, int n_threads = 1,
+    const tims::PackedRun* packed = nullptr, float* density = nullptr, int n_rho = 0,
+    double width = 1., double* currents = nullptr, size_t low = 0, size_t high = MzInvertedIndex::kBins - 1
+) {
     constexpr size_t bins = MzInvertedIndex::kBins;
     MzInvertedIndex idx;
     idx.n_scans = n_scans;
-    idx.has_mobility = !run.mobility.empty();
+    idx.has_mobility = packed ? (!packed->layout.offsets.empty() && packed->layout.offsets.back() > 0) : !run.mobility.empty();
     if (n_scans <= 0) return idx;
     for (int64_t t = 0; t < n_scans; ++t) idx.scan_rt.push_back(run.rt_min[static_cast<size_t>(scans[t])]);
     const size_t parts = static_cast<size_t>(std::clamp<int64_t>(n_threads, 1, n_scans));
-    std::vector<std::vector<int32_t>> next(parts, std::vector<int32_t>(bins, 0));       // peaks per bin, then the place of the next one
-    const auto each = [&](size_t part, auto&& f) {
-        for (int64_t t = n_scans * static_cast<int64_t>(part) / static_cast<int64_t>(parts); t < n_scans * static_cast<int64_t>(part + 1) / static_cast<int64_t>(parts); ++t)
-            for (int64_t p = run.offsets[static_cast<size_t>(scans[t])]; p < run.offsets[static_cast<size_t>(scans[t]) + 1]; ++p) {
-                const size_t pu = static_cast<size_t>(p);
-                const double mz = run.mz[pu];
-                const float sig = run.intensity[pu];
-                if (!(sig > 0.0f) || !std::isfinite(sig) || !std::isfinite(mz) || !(mz > 0.0 && mz < 1e6) || (idx.has_mobility && !std::isfinite(run.mobility[pu]))) continue;
+    std::vector<std::vector<int32_t>> next(parts, std::vector<int32_t>(bins, 0));
+    const double from = low ? MzInvertedIndex::start(low - 1) : -std::numeric_limits<double>::infinity();
+    const double to = high + 1 < bins ? MzInvertedIndex::start(high + 2) : std::numeric_limits<double>::infinity();
+    const auto walk = [&](size_t part, auto write) {
+        for (int64_t t = n_scans * static_cast<int64_t>(part) / static_cast<int64_t>(parts); t < n_scans * static_cast<int64_t>(part + 1) / static_cast<int64_t>(parts); ++t) {
+            const size_t s = static_cast<size_t>(scans[t]);
+            double tic = 0.;
+            const auto emit = [&](size_t, double mz, float sig, float u) {
+                if constexpr (!decltype(write)::value) {
+                    if (density) {
+                        const int b = detail::in_range_bin(mz / width, n_rho);
+                        if (b >= 0) density[t * n_rho + b] += static_cast<float>(1. / width);
+                        tic += static_cast<double>(sig);
+                    }
+                }
+                if (!(sig > 0.f) || !std::isfinite(sig) || !std::isfinite(mz) || !(mz > 0. && mz < 1e6) || !std::isfinite(u)) return;
                 const size_t bin = MzInvertedIndex::bin(mz);
-                f(next[part][bin], bin, t, pu);
+                if (bin < low || bin > high) return;
+                auto& at = next[part][bin];
+                if constexpr (decltype(write)::value) {
+                    idx.peak[static_cast<size_t>(at)] = {static_cast<float>(mz - MzInvertedIndex::start(bin)), u, sig, static_cast<int32_t>(t)};
+                }
+                ++at;
+            };
+            if (packed) packed->pages[s].each(packed->mobility, emit, from, to);
+            else for (int64_t k = run.offsets[s]; k < run.offsets[s + 1]; ++k) {
+                const size_t i = static_cast<size_t>(k);
+                emit(i, run.mz[i], run.intensity[i], idx.has_mobility ? run.mobility[i] : 0.f);
             }
+            if constexpr (!decltype(write)::value) if (currents) currents[t] = tic;
+        }
     };
 #ifdef _OPENMP
     #pragma omp parallel for num_threads(static_cast<int>(parts)) schedule(static, 1)
 #endif
-    for (int64_t part = 0; part < static_cast<int64_t>(parts); ++part) each(static_cast<size_t>(part), [](int32_t& n, size_t, int64_t, size_t) { ++n; });
+    for (int64_t part = 0; part < static_cast<int64_t>(parts); ++part) walk(static_cast<size_t>(part), std::false_type{});
     int64_t total = 0;
     idx.first.assign(bins + 1, 0);
     for (size_t b = 0; b < bins; ++b) {
-        for (auto& n : next) { const int32_t here = n[b]; n[b] = static_cast<int32_t>(total); total += here; }
-        if (total > std::numeric_limits<int32_t>::max()) throw std::length_error("too many peaks in one isolation window");
-        idx.first[b + 1] = static_cast<int32_t>(total);
+        idx.first[b] = total;
+        for (size_t part = 0; part < parts; ++part) { const int32_t n = next[part][b]; if (total > static_cast<int64_t>(std::numeric_limits<int32_t>::max()) - n) throw std::overflow_error("build_mz_inverted_index: peak count exceeds int32"); next[part][b] = static_cast<int32_t>(total); total += n; }
     }
+    idx.first[bins] = total;
     idx.peak.resize(static_cast<size_t>(total));
 #ifdef _OPENMP
     #pragma omp parallel for num_threads(static_cast<int>(parts)) schedule(static, 1)
 #endif
-    for (int64_t part = 0; part < static_cast<int64_t>(parts); ++part)
-        each(static_cast<size_t>(part), [&](int32_t& at, size_t bin, int64_t t, size_t p) {
-            idx.peak[static_cast<size_t>(at++)] = {static_cast<float>(run.mz[p] - MzInvertedIndex::start(bin)), idx.has_mobility ? run.mobility[p] : 0.0f, run.intensity[p], static_cast<int32_t>(t)};
-        });
+    for (int64_t part = 0; part < static_cast<int64_t>(parts); ++part) walk(static_cast<size_t>(part), std::true_type{});
     return idx;
 }
 
 namespace dia_detail {
+
+inline void add_scaled_kernel(double* __restrict dest, const double* __restrict weight, double cp, int32_t n) noexcept {
+    for (int32_t j = 0; j < n; ++j) dest[j] += cp * weight[j];
+}
 
 // Co-eluting fits use the same rows with and without the query column.
 // Cache the sufficient statistics once, in the original row order. The
@@ -378,13 +409,17 @@ inline DiaStripCache build_dia_strip_cache(
     int64_t n_win_scans,
     const int8_t* win_parity,
     const MzInvertedIndex& ms1_idx,
-    int n_threads = 1
+    int n_threads = 1,
+    const tims::PackedRun* packed = nullptr
 ) {
     DiaStripCache sc;
     sc.n_win_scans = n_win_scans;
     if (n_win_scans < 3) return sc;
     sc.win_scans.assign(win_scans, win_scans + n_win_scans);
-    sc.ms2_idx = build_mz_inverted_index(run, win_scans, n_win_scans, n_threads);
+    sc.scan_rho.assign(static_cast<size_t>(n_win_scans) * DiaStripCache::N_RHO_BINS, 0.005f);
+    sc.scan_tic.assign(static_cast<size_t>(n_win_scans), 0.0);
+    sc.ms2_idx = build_mz_inverted_index(run, win_scans, n_win_scans, n_threads, packed,
+        sc.scan_rho.data(), DiaStripCache::N_RHO_BINS, DiaStripCache::RHO_BIN_W, sc.scan_tic.data());
     const std::vector<float>& win_rt = sc.ms2_idx.scan_rt;
     if (sc.ms2_idx.has_mobility && !sc.ms2_idx.peak.empty()) {
         std::vector<int64_t> count(3001, 0);
@@ -397,21 +432,7 @@ inline DiaStripCache build_dia_strip_cache(
         for (const int64_t n : count) { seen += n; sc.below.push_back(static_cast<double>(seen) / static_cast<double>(sc.ms2_idx.peak.size())); }
     }
 
-    sc.scan_rho.assign(static_cast<size_t>(n_win_scans) * DiaStripCache::N_RHO_BINS, 0.005f);
-    sc.scan_tic.assign(static_cast<size_t>(n_win_scans), 0.0);
-    for (int64_t t = 0; t < n_win_scans; ++t) {
-        int32_t s = win_scans[t];
-        int64_t lo = run.offsets[static_cast<size_t>(s)];
-        int64_t hi = run.offsets[static_cast<size_t>(s + 1)];
-        float* row = sc.scan_rho.data() + static_cast<size_t>(t) * DiaStripCache::N_RHO_BINS;
-        double tic = 0.0;
-        for (int64_t p = lo; p < hi; ++p) {
-            int b = detail::in_range_bin(run.mz[static_cast<size_t>(p)] / DiaStripCache::RHO_BIN_W, DiaStripCache::N_RHO_BINS);
-            if (b >= 0) row[b] += static_cast<float>(1.0 / DiaStripCache::RHO_BIN_W);
-            tic += static_cast<double>(run.intensity[static_cast<size_t>(p)]);
-        }
-        sc.scan_tic[static_cast<size_t>(t)] = tic;
-    }
+
 
     sc.par.assign(static_cast<size_t>(n_win_scans), 0);
     int64_t n_par0 = 0, n_par1 = 0;
@@ -499,15 +520,37 @@ struct DiaRunIndex {
     std::vector<DiaStripCache> strips;
     // Of a run with mobilities, whose peaks fill the memory, a window is indexed while it is searched. `run` is null for others.
     const SpectraRun* run = nullptr;
+    const tims::PackedRun* packed = nullptr;
     std::vector<std::vector<int8_t>> parity;
+    std::vector<int32_t> surveys;
+
+    MzInvertedIndex survey_window(const int32_t* ids, int64_t n, const double* mz, const int32_t* charge,
+                                  const float* begin, const float* end, double ppm, double shift, int nt) const {
+        size_t low = MzInvertedIndex::kBins, high = 0;
+        for (int64_t j = 0; j < n; ++j) {
+            const int32_t i = ids[j];
+            if (begin[i] > end[i] || charge[i] <= 0 || !(mz[i] > 0.)) continue;
+            const double center = mz[i] * (1. + shift * 1e-6), step = MASS_C13_DIFF / double(charge[i]);
+            for (int k = -1; k <= 2; ++k) {
+                const double m = center + static_cast<double>(k) * step;
+                if (!(m > 0.)) continue;
+                const double tol = std::max(0.002, m * std::max(2., ppm) * 1e-6);
+                low = std::min(low, MzInvertedIndex::bin(m - tol));
+                high = std::max(high, MzInvertedIndex::bin(m + tol));
+            }
+        }
+        if (low > high) return {};
+        return build_mz_inverted_index(*run, surveys.data(), int64_t(surveys.size()), nt, packed,
+                                       nullptr, 0, 1., nullptr, low, high);
+    }
 
     DiaStripCache strip(size_t k, int n_threads) const {
         const DiaStripCache& s = strips[k];
-        return build_dia_strip_cache(*run, s.win_scans.data(), s.n_win_scans, parity[k].empty() ? nullptr : parity[k].data(), ms1_idx, n_threads);
+        return build_dia_strip_cache(*run, s.win_scans.data(), s.n_win_scans, parity[k].empty() ? nullptr : parity[k].data(), ms1_idx, n_threads, packed);
     }
 };
 
-inline MzInvertedIndex build_ms1_inverted_index(const SpectraRun& run, const int32_t* ms1_scans, int64_t n_ms1_scans, int n_threads = 1);
+inline MzInvertedIndex build_ms1_inverted_index(const SpectraRun& run, const int32_t* ms1_scans, int64_t n_ms1_scans, int n_threads = 1, std::vector<int32_t>* ordered = nullptr);
 
 inline DiaRunIndex build_dia_run_index(
     const SpectraRun& run,
@@ -516,19 +559,21 @@ inline DiaRunIndex build_dia_run_index(
     const std::vector<const int32_t*>& strip_scans,
     const std::vector<int64_t>& strip_lens,
     const std::vector<const int8_t*>& strip_parity,
-    int n_threads = 0
+    int n_threads = 0,
+    const tims::PackedRun* packed = nullptr
 ) {
     DiaRunIndex ridx;
+    ridx.packed = packed;
 #ifdef _OPENMP
     const int nt = n_threads > 0 ? n_threads : omp_get_max_threads();
 #else
     const int nt = 1;
     (void)n_threads;
 #endif
-    ridx.ms1_idx = build_ms1_inverted_index(run, ms1_scans, n_ms1_scans, nt);
+    ridx.ms1_idx = build_ms1_inverted_index(run, ms1_scans, n_ms1_scans, nt, packed ? &ridx.surveys : nullptr);
     const size_t ns = strip_scans.size();
     ridx.strips.resize(ns);
-    if (!run.mobility.empty()) {
+    if (packed || !run.mobility.empty()) {
         ridx.run = &run;
         ridx.parity.resize(ns);
         for (size_t i = 0; i < ns; ++i) {
@@ -621,13 +666,13 @@ inline void pack_dia_hit_row(
     p_rs[i] = std::isfinite(h.rank_score) ? h.rank_score : 0.0;
     p_fmp[i] = sf(h.frag_med_ppm); p_fma[i] = sf(h.frag_mad_ppm);
     p_mp[i] = sf(h.ms1_ppm); p_ma[i] = sf(h.ms1_area); p_xa[i] = sf(h.xic_area);
-    for (int f = 0; f < 12; ++f) p_fa[i * 12 + static_cast<size_t>(f)] = sf(static_cast<double>(h.frag_areas[f]));
+    for (int f = 0; f < 12; ++f) p_fa[i * 12 + static_cast<size_t>(f)] = h.frag_areas[f];
     candidate_columns(h, inv_ms2, inv_ms1, p_X + i * static_cast<size_t>(kDiaPackedNFeatCore));
 }
 
 // Looks at every candidate while its columns are computed, before it meets the others: after its spectrum (look 0), the traces of
 // its fragments (1), and the survey scans and further ions (2). Says each time whether the candidate is still worth the work, and
-// updates a local running log-odds score without altering the label-free rank_score.
+// puts its own score in place of the first rough one.
 struct CandidateGate {
     virtual ~CandidateGate() = default;
     virtual bool promising(const DiaPeakHit& h, int look, double& z) const noexcept = 0;
@@ -705,7 +750,64 @@ inline std::vector<DiaPeakHit> score_dia_strip_cached(
     const float* mobility_hi = nullptr,
     double mobility_sigma = 0.0,                // standard deviation of the mobility of a candidate
     double mobility_slice = 0.0,                // width of the slices of the window that are searched one by one
-    const CandidateGate* gate = nullptr         // without one every candidate stays
+    const CandidateGate* gate = nullptr,        // without one every candidate stays
+    bool finalize_strip = true
+);
+
+inline void finalize_dia_strip_hits(
+    std::vector<DiaPeakHit>& out,
+    const DiaStripCache& sd,
+    const int64_t* frag_offsets,
+    const double* frag_mz,
+    const float* frag_int,
+    double ms2_tol_ppm,
+    double sigma_scans,
+    int n_threads,
+    const int32_t* prec_pair_id,
+    bool run_nnls,
+    const float* prec_pred_rt,
+    double rt_sigma,
+    double mobility_sigma,
+    double mobility_slice,
+    const CandidateGate* gate
+);
+
+inline std::vector<DiaPeakHit> score_dia_strip_cached(
+    const DiaStripCache& sd,
+    const MzInvertedIndex& ms1_idx,
+    int64_t n_prec,
+    const int32_t* prec_global_idx,
+    const double* prec_mz,
+    const int32_t* prec_charge,
+    const float* rt_lo,
+    const float* rt_hi,
+    const int64_t* frag_offsets,
+    const double* frag_mz,
+    const float* frag_int,
+    double ms2_tol_ppm,
+    double ms2_shift_ppm,
+    double ms1_tol_ppm,
+    double ms1_shift_ppm,
+    double sigma_scans,
+    int top_p,
+    int n_threads,
+    double raw_pick_mix,
+    const int32_t* prec_pair_id,
+    const char* seq_buf,
+    const int32_t* seq_off,
+    const uint8_t* use_xby,
+    bool run_nnls,
+    const float* prec_pred_rt,
+    double rt_sigma,
+    int min_frag_hits,
+    double ms2_sig_ppm,
+    bool direct_global_arrays,
+    const float* mobility_lo,
+    const float* mobility_hi,
+    double mobility_sigma,
+    double mobility_slice,
+    const CandidateGate* gate,
+    bool finalize_strip
 ) {
     const int64_t n_win_scans = sd.n_win_scans;
     if (n_win_scans < 3 || n_prec <= 0 || top_p <= 0) return {};
@@ -1117,9 +1219,7 @@ inline std::vector<DiaPeakHit> score_dia_strip_cached(
                 // Add in the same order at every scan. Only the coverage
                 // bookkeeping is separate, so the contiguous multiply-adds
                 // are independent and a compiler may vectorize them.
-                double* dest = sm_v.data() + u_lo;
-                const double* weight = kern.data() + (u_lo - lt + rad);
-                for (int32_t j = 0; j <= u_hi - u_lo; ++j) dest[j] += cp * weight[j];
+                dia_detail::add_scaled_kernel(sm_v.data() + u_lo, kern.data() + (u_lo - lt + rad), cp, u_hi - u_lo + 1);
                 // Iterate set bits of first-time coverage, in scan order
                 // within this interval, preserving the final reduction order.
                 const int32_t a = u_lo >> 6, b = u_hi >> 6;
@@ -1911,17 +2011,21 @@ inline std::vector<DiaPeakHit> score_dia_strip_cached(
                         tmp_vec.push_back(pc);
                         cp_sum += lf * pc; cp_wsum += lf;
                     }
-                    double rfn = 0.0, ron = 0.0;
-                    for (int32_t j = 0; j < W; ++j) {
-                        double fv = loc_sq_raw[static_cast<size_t>(f * W + j)];
-                        double ov = std::max(0.0, loc_c_raw[static_cast<size_t>(j)] - wf * fv);
-                        loc_tr_a[static_cast<size_t>(j)] = fv;
-                        loc_other[static_cast<size_t>(j)] = ov;
-                        rfn += fv * fv; ron += ov * ov;
-                    }
-                    if (rfn > 1e-24 && ron > 1e-24) {
-                        cr_sum += lf * dia_detail::pearson_corr(loc_tr_a.data(), loc_other.data(), W);
-                        cr_wsum += lf;
+                    if (!is_staggered && tot_dem > 0.0) {
+                        if (fn > 1e-24 && on > 1e-24) { cr_sum += lf * f_coel_p[static_cast<size_t>(f)]; cr_wsum += lf; }
+                    } else {
+                        double rfn = 0.0, ron = 0.0;
+                        for (int32_t j = 0; j < W; ++j) {
+                            double fv = loc_sq_raw[static_cast<size_t>(f * W + j)];
+                            double ov = std::max(0.0, loc_c_raw[static_cast<size_t>(j)] - wf * fv);
+                            loc_tr_a[static_cast<size_t>(j)] = fv;
+                            loc_other[static_cast<size_t>(j)] = ov;
+                            rfn += fv * fv; ron += ov * ov;
+                        }
+                        if (rfn > 1e-24 && ron > 1e-24) {
+                            cr_sum += lf * dia_detail::pearson_corr(loc_tr_a.data(), loc_other.data(), W);
+                            cr_wsum += lf;
+                        }
                     }
                 }
                 const double c_med = dia_detail::median_inplace(ratio_vec);
@@ -2345,6 +2449,41 @@ inline std::vector<DiaPeakHit> score_dia_strip_cached(
         }
     }
 
+    if (finalize_strip) {
+        finalize_dia_strip_hits(
+            out, sd, frag_offsets, frag_mz, frag_int, ms2_tol_ppm, sigma_scans, n_threads,
+            prec_pair_id, run_nnls, prec_pred_rt, rt_sigma, mobility_sigma, mobility_slice, gate
+        );
+    }
+    return out;
+}
+
+inline void finalize_dia_strip_hits(
+    std::vector<DiaPeakHit>& out,
+    const DiaStripCache& sd,
+    const int64_t* frag_offsets,
+    const double* frag_mz,
+    const float* frag_int,
+    double ms2_tol_ppm,
+    double sigma_scans,
+    int n_threads,
+    const int32_t* prec_pair_id,
+    bool run_nnls,
+    const float* prec_pred_rt,
+    double rt_sigma,
+    double mobility_sigma,
+    double mobility_slice,
+    const CandidateGate* gate
+) {
+    (void)n_threads;
+    if (out.empty()) return;
+    const int64_t n_win_scans = sd.n_win_scans;
+    const int32_t nws32 = static_cast<int32_t>(n_win_scans);
+    const int32_t* win_scans = sd.win_scans.data();
+    const bool by_mobility = sd.ms2_idx.has_mobility;
+    const float slice_width = mobility_slice > 0.0 ? static_cast<float>(std::max(1e-3, mobility_slice)) : 10.0f;
+    const double sig = std::clamp(sigma_scans, 0.75, 25.0);
+
     // Strictly T/D-blind, order-invariant same-apex alias crowding per exact MS2 scan (apex_scan_idx).
     // Top-2 distinct-pair_id scores per bucket ensure exact score ties yield gap=0.0, is_dom=0.5 regardless of order.
     if (prec_pair_id != nullptr && !out.empty()) {
@@ -2506,10 +2645,14 @@ inline std::vector<DiaPeakHit> score_dia_strip_cached(
                 auto cursor = cf_off;
                 visit([&](int bin, CompFrag s) { cfrags[static_cast<size_t>(cursor[static_cast<size_t>(bin)]++)] = s; });
             }
+#ifdef _OPENMP
+            #pragma omp parallel for num_threads(std::max(1, n_threads)) schedule(dynamic, 256) if(n_threads > 1)
+#endif
             for (int bin = 0; bin < CF_BINS; ++bin) {
-                const auto start = cfrags.begin() + cf_off[static_cast<size_t>(bin)];
-                const auto stop = cfrags.begin() + cf_off[static_cast<size_t>(bin + 1)];
-                std::sort(start, stop, [](CompFrag a, CompFrag b) { return a.rt < b.rt; });
+                const int32_t b0 = cf_off[static_cast<size_t>(bin)], b1 = cf_off[static_cast<size_t>(bin + 1)];
+                if (b1 - b0 >= 2) {
+                    std::sort(cfrags.begin() + b0, cfrags.begin() + b1, [](CompFrag a, CompFrag b) { return a.rt < b.rt; });
+                }
             }
 
             // Write cleaned areas into separate buffer so parallel reads of out[c].frag_areas are race-free!
@@ -2785,7 +2928,6 @@ inline std::vector<DiaPeakHit> score_dia_strip_cached(
         }
     }
 
-    return out;
 }
 
 inline std::vector<DiaPeakHit> score_dia_window_indexed(
@@ -2891,7 +3033,82 @@ inline std::vector<PackedDiaHits> score_dia_all_strips_packed(
 #else
     if (nt <= 0) nt = 1;
 #endif
-    const bool par_strips = (ridx.run == nullptr && static_cast<int>(order.size()) >= 2 * nt && nt > 1);
+    if (ridx.run == nullptr && nt > 1 && order.size() >= 2) {
+        // 4-strip bounded-memory wavefront with 2048-precursor dynamic OpenMP tasks:
+        // splits heavy central m/z strips across all cores while holding at most 4 strips' unpacked DiaPeakHit vectors
+        // in RAM before immediate finalize + PackedDiaHits compaction (4x lower unpacked hit footprint than 16 concurrent strips; 1t == Nt 0.0-ULP).
+        constexpr int64_t kChunkPrecs = 2048;
+        const int64_t wave_prec_budget = static_cast<int64_t>(std::max(1, nt)) * 4 * kChunkPrecs;
+        struct SubTask { size_t loc_oi; size_t sub_idx; size_t wi; int64_t s0; int64_t cnt; };
+        std::vector<SubTask> tasks;
+        for (size_t w0 = 0; w0 < order.size(); ) {
+            size_t w1 = w0;
+            int64_t wave_precs = 0;
+            do {
+                const size_t wi_c = order[w1].second;
+                wave_precs += (strip_prec_off[wi_c + 1] - strip_prec_off[wi_c]);
+                ++w1;
+            } while (w1 < order.size() && wave_precs < wave_prec_budget);
+            const size_t nw = w1 - w0;
+            std::vector<std::vector<std::vector<DiaPeakHit>>> strip_parts(nw);
+            tasks.clear();
+            for (size_t loc = 0; loc < nw; ++loc) {
+                const size_t wi = order[w0 + loc].second;
+                const int64_t s0 = strip_prec_off[wi];
+                const int64_t cnt = strip_prec_off[wi + 1] - s0;
+                const size_t n_sub = static_cast<size_t>((cnt + kChunkPrecs - 1) / kChunkPrecs);
+                strip_parts[loc].resize(n_sub);
+                for (size_t si = 0; si < n_sub; ++si) {
+                    const int64_t off_i = static_cast<int64_t>(si) * kChunkPrecs;
+                    tasks.push_back({loc, si, wi, s0 + off_i, std::min<int64_t>(kChunkPrecs, cnt - off_i)});
+                }
+            }
+#ifdef _OPENMP
+            #pragma omp parallel for num_threads(nt) schedule(dynamic, 1)
+#endif
+            for (int64_t ti = 0; ti < static_cast<int64_t>(tasks.size()); ++ti) {
+                const SubTask& tk = tasks[static_cast<size_t>(ti)];
+                strip_parts[tk.loc_oi][tk.sub_idx] = score_dia_strip_cached(
+                    ridx.strips[tk.wi], ridx.ms1_idx, tk.cnt, strip_prec_ids + tk.s0,
+                    lib_prec_mz, lib_prec_charge, lib_rt_lo, lib_rt_hi,
+                    lib_frag_off, lib_frag_mz, lib_frag_int,
+                    ms2_tol_ppm, ms2_shift_ppm, ms1_tol_ppm, ms1_shift_ppm,
+                    sigma_scans, top_p, 1, raw_pick_mix,
+                    lib_pair_id, seq_buf, seq_off, lib_use_xby, false,
+                    lib_pred_rt, rt_sigma, min_frag_hits, ms2_sig_ppm, true,
+                    lib_mobility_lo, lib_mobility_hi, mobility_sigma, mobility_slice, gate, false
+                );
+            }
+            for (size_t loc = 0; loc < nw; ++loc) {
+                const size_t wi = order[w0 + loc].second;
+                auto& sp = strip_parts[loc];
+                size_t tot = 0;
+                for (const auto& v : sp) tot += v.size();
+                if (tot == 0) continue;
+                std::vector<size_t> part_off(sp.size() + 1, 0);
+                for (size_t si = 0; si < sp.size(); ++si) part_off[si + 1] = part_off[si] + sp[si].size();
+                std::vector<DiaPeakHit> hits(tot);
+#ifdef _OPENMP
+                #pragma omp parallel for num_threads(nt) schedule(dynamic, 1) if(nt > 1 && sp.size() >= 2 && tot >= 4096)
+#endif
+                for (int64_t si = 0; si < static_cast<int64_t>(sp.size()); ++si) {
+                    auto& v = sp[static_cast<size_t>(si)];
+                    if (!v.empty()) std::copy(v.begin(), v.end(), hits.begin() + static_cast<std::ptrdiff_t>(part_off[static_cast<size_t>(si)]));
+                    std::vector<DiaPeakHit>().swap(v);
+                }
+                const DiaStripCache& strip = ridx.strips[wi];
+                finalize_dia_strip_hits(
+                    hits, strip, lib_frag_off, lib_frag_mz, lib_frag_int, ms2_tol_ppm, sigma_scans, nt,
+                    lib_pair_id, run_nnls, lib_pred_rt, rt_sigma, mobility_sigma, mobility_slice, gate
+                );
+                chunks[wi] = pack_dia_hits_vec(hits, ms2_tol_ppm, ms1_sig_ppm, strip.ms2_idx.has_mobility, nt);
+            }
+            w0 = w1;
+        }
+        return chunks;
+    }
+
+    const bool par_strips = (static_cast<int>(order.size()) >= 2 * nt && nt > 1);
     const int inner_nt = par_strips ? 1 : nt;
 #ifdef _OPENMP
     #pragma omp parallel for num_threads(nt) schedule(dynamic, 1) if(par_strips)
@@ -2904,8 +3121,10 @@ inline std::vector<PackedDiaHits> score_dia_all_strips_packed(
         int64_t cnt = strip_prec_off[wi + 1] - s0;
         const DiaStripCache now = ridx.run != nullptr ? ridx.strip(wi, inner_nt) : DiaStripCache{};
         const DiaStripCache& strip = ridx.run != nullptr ? now : ridx.strips[wi];
+        const auto survey = ridx.packed ? ridx.survey_window(strip_prec_ids + s0, cnt, lib_prec_mz, lib_prec_charge,
+            lib_rt_lo, lib_rt_hi, ms1_tol_ppm, ms1_shift_ppm, inner_nt) : MzInvertedIndex{};
         std::vector<DiaPeakHit> hits = score_dia_strip_cached(
-            strip, ridx.ms1_idx, cnt, strip_prec_ids + s0,
+            strip, ridx.packed ? survey : ridx.ms1_idx, cnt, strip_prec_ids + s0,
             lib_prec_mz, lib_prec_charge, lib_rt_lo, lib_rt_hi,
             lib_frag_off, lib_frag_mz, lib_frag_int,
             ms2_tol_ppm, ms2_shift_ppm, ms1_tol_ppm, ms1_shift_ppm,
@@ -2925,7 +3144,8 @@ inline MzInvertedIndex build_ms1_inverted_index(
     const SpectraRun& run,
     const int32_t* ms1_scans,
     int64_t n_ms1_scans,
-    int n_threads
+    int n_threads,
+    std::vector<int32_t>* ordered
 ) {
     if (n_ms1_scans <= 0) {
         return build_mz_inverted_index(run, ms1_scans, 0);
@@ -2945,14 +3165,22 @@ inline MzInvertedIndex build_ms1_inverted_index(
             sorted = false;
         }
     }
-    if (sorted) {
+    if (sorted && !ordered) {
         return build_mz_inverted_index(run, ms1_scans, n_ms1_scans, n_threads);
     }
     std::vector<int32_t> ord(ms1_scans, ms1_scans + n_ms1_scans);
-    std::stable_sort(ord.begin(), ord.end(), [&](int32_t a, int32_t b) {
-        return rt_less(run.rt_min[static_cast<size_t>(a)], run.rt_min[static_cast<size_t>(b)]);
-    });
-    return build_mz_inverted_index(run, ord.data(), n_ms1_scans, n_threads);
+    if (!sorted) {
+        std::stable_sort(ord.begin(), ord.end(), [&](int32_t a, int32_t b) {
+            return rt_less(run.rt_min[static_cast<size_t>(a)], run.rt_min[static_cast<size_t>(b)]);
+        });
+    }
+    if (!ordered) return build_mz_inverted_index(run, ord.data(), n_ms1_scans, n_threads);
+    MzInvertedIndex stub;
+    stub.n_scans = n_ms1_scans;
+    stub.scan_rt.reserve(static_cast<size_t>(n_ms1_scans));
+    for (int32_t s : ord) stub.scan_rt.push_back(run.rt_min[static_cast<size_t>(s)]);
+    *ordered = std::move(ord);
+    return stub;
 }
 
 inline std::vector<DiaPeakHit> score_dia_window(
@@ -3750,6 +3978,13 @@ inline std::vector<double> compete_dia_fragments_cpp(
 
 
 // A tree of depth five as a complete binary heap. Unused splits send every row to the left.
+struct HeapTree4 {
+    uint8_t col[15]{};
+    uint8_t cut[15]{};
+    uint8_t hi[15]{};
+    double leaf[16]{};
+};
+
 struct HeapTree5 {
     uint8_t col[31]{};
     uint8_t cut[31]{};
@@ -3758,8 +3993,59 @@ struct HeapTree5 {
 };
 constexpr int kHeapRows = 64;
 
+CUPELLA_HGB_CLONES inline void add_heap_trees4(const HeapTree4* __restrict tree, int64_t n_trees, const uint8_t* __restrict rank, double* __restrict sum) noexcept {
+    alignas(64) uint8_t own[15][kHeapRows];
+    alignas(64) uint8_t leaf[kHeapRows];
+    std::memset(own[0], 0xFF, kHeapRows);
+    for (int64_t t = 0; t < n_trees; ++t) {
+        const HeapTree4& h = tree[t];
+        std::memset(leaf, 0, kHeapRows);
+        int node = 0;
+        for (int level = 0; level < 4; ++level) {
+            const uint8_t bit = static_cast<uint8_t>(8 >> level);
+            for (const int end = 2 * node + 1; node < end; ++node) {
+                const uint8_t* __restrict r = rank + static_cast<size_t>(h.col[node]) * kHeapRows;
+                const uint8_t* __restrict o = own[node];
+                const uint8_t cut = h.cut[node], highest = h.hi[node];
+                if (level < 3) {
+                    uint8_t* __restrict left = own[2 * node + 1];
+                    uint8_t* __restrict right = own[2 * node + 2];
+                    for (int i = 0; i < kHeapRows; ++i) {
+                        const uint8_t above = static_cast<uint8_t>(((r[i] > cut) & (r[i] <= highest)) ? 0xFF : 0);
+                        right[i] = static_cast<uint8_t>(o[i] & above);
+                        left[i] = static_cast<uint8_t>(o[i] & static_cast<uint8_t>(~above));
+                        leaf[i] = static_cast<uint8_t>(leaf[i] | (o[i] & above & bit));
+                    }
+                } else {
+                    for (int i = 0; i < kHeapRows; ++i) {
+                        const uint8_t above = static_cast<uint8_t>(((r[i] > cut) & (r[i] <= highest)) ? 0xFF : 0);
+                        leaf[i] = static_cast<uint8_t>(leaf[i] | (o[i] & above & bit));
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < kHeapRows; ++i) sum[i] += h.leaf[leaf[i]];
+    }
+}
+
 // Adds the leaf values of all trees, in their order, to kHeapRows rows. rank[u * kHeapRows + i]: rank of column u in row i.
 // Every split is a comparison of whole columns; the five decisions on the way of a row are the number of its leaf.
+inline void rank_tile_heap5(
+    const float* __restrict ftile, const double* __restrict th_pad, const int* __restrict first_step,
+    int n_used, int m, uint8_t* __restrict rank
+) noexcept {
+    constexpr uint8_t kMissing = 255;
+    for (int u = 0; u < n_used; ++u) {
+        const float* __restrict fv = ftile + static_cast<size_t>(u) * kHeapRows;
+        const double* __restrict tp = th_pad + static_cast<size_t>(u) * 256;
+        std::array<int, kHeapRows> lo{};
+        for (int step = first_step[u]; step > 0; step /= 2)
+            for (int i = 0; i < m; ++i) lo[static_cast<size_t>(i)] += (static_cast<double>(fv[i]) > tp[lo[static_cast<size_t>(i)] + step - 1]) ? step : 0;
+        uint8_t* __restrict rk = rank + static_cast<size_t>(u) * kHeapRows;
+        for (int i = 0; i < m; ++i) rk[i] = std::isfinite(fv[i]) ? static_cast<uint8_t>(lo[static_cast<size_t>(i)]) : kMissing;
+    }
+}
+
 CUPELLA_HGB_CLONES inline void add_heap_trees(const HeapTree5* __restrict tree, int64_t n_trees, const uint8_t* __restrict rank, double* __restrict sum) noexcept {
     alignas(64) uint8_t own[31][kHeapRows];
     alignas(64) uint8_t leaf[kHeapRows];
@@ -3793,6 +4079,64 @@ CUPELLA_HGB_CLONES inline void add_heap_trees(const HeapTree5* __restrict tree, 
         }
         for (int i = 0; i < kHeapRows; ++i) sum[i] += h.leaf[leaf[i]];
     }
+}
+
+// Exact bitwise unique/non-constant float32 column filter (keeps col 0, drops constant or bitwise-duplicate columns; 1t == Nt exact).
+inline std::vector<int64_t> unique_base_cols_f32(const float* X, int64_t n, int64_t d, [[maybe_unused]] int n_threads = 1) {
+    if (n < 2 || d < 2) return {};
+    std::vector<uint32_t> u0(static_cast<size_t>(d));
+    for (int64_t j = 0; j < d; ++j) u0[static_cast<size_t>(j)] = std::bit_cast<uint32_t>(X[j]);
+    std::vector<uint64_t> col_hash(static_cast<size_t>(d), 14695981039346656037ULL);
+    std::vector<uint8_t> is_const(static_cast<size_t>(d), 1);
+    constexpr int64_t kBlocksU = 64;
+    std::vector<uint64_t> bh(static_cast<size_t>(kBlocksU * d), 0);
+    std::vector<uint8_t> bnc(static_cast<size_t>(kBlocksU * d), 0);
+#ifdef _OPENMP
+    #pragma omp parallel for num_threads(std::max(1, n_threads)) schedule(static) if(n_threads > 1 && n >= 4096)
+#endif
+    for (int64_t b = 0; b < kBlocksU; ++b) {
+        const int64_t r0 = (n * b) / kBlocksU, r1 = (n * (b + 1)) / kBlocksU;
+        uint64_t* hb = bh.data() + static_cast<size_t>(b * d);
+        uint8_t* ncb = bnc.data() + static_cast<size_t>(b * d);
+        for (int64_t j = 0; j < d; ++j) hb[j] = 14695981039346656037ULL ^ static_cast<uint64_t>(b + 1);
+        for (int64_t r = r0; r < r1; ++r) {
+            const float* fr = X + r * d;
+            for (int64_t j = 0; j < d; ++j) {
+                const uint32_t v = std::bit_cast<uint32_t>(fr[j]);
+                hb[j] = (hb[j] ^ static_cast<uint64_t>(v)) * 1099511628211ULL;
+                if (v != u0[static_cast<size_t>(j)]) ncb[j] = 1;
+            }
+        }
+    }
+    for (int64_t j = 0; j < d; ++j) {
+        uint64_t h = 0x9E3779B97F4A7C15ULL;
+        uint8_t any_nc = 0;
+        for (int64_t b = 0; b < kBlocksU; ++b) {
+            h = (h ^ bh[static_cast<size_t>(b * d + j)]) * 0xBF58476D1CE4E5B9ULL;
+            any_nc |= bnc[static_cast<size_t>(b * d + j)];
+        }
+        col_hash[static_cast<size_t>(j)] = h;
+        is_const[static_cast<size_t>(j)] = any_nc ? 0 : 1;
+    }
+    auto cols_equal = [&](int64_t a, int64_t b) noexcept -> bool {
+        for (int64_t r = 0; r < n; ++r) if (std::bit_cast<uint32_t>(X[r * d + a]) != std::bit_cast<uint32_t>(X[r * d + b])) return false;
+        return true;
+    };
+    std::vector<int64_t> keep;
+    keep.reserve(static_cast<size_t>(d));
+    keep.push_back(0);
+    for (int64_t j = 1; j < d; ++j) {
+        if (is_const[static_cast<size_t>(j)]) continue;
+        bool dup = false;
+        for (int64_t prev : keep) {
+            if (col_hash[static_cast<size_t>(prev)] == col_hash[static_cast<size_t>(j)] && cols_equal(prev, j)) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) keep.push_back(j);
+    }
+    return keep;
 }
 
 // Zero-copy OpenMP evaluator for flattened numerical flat HistGBDT trees (hgb_core.hpp).
@@ -3941,16 +4285,7 @@ inline std::vector<double> score_hgb_trees_indexed(
                             ftile[static_cast<size_t>(u) * kTileS + static_cast<size_t>(i)] = (c < d_b) ? xb[c] : xd[c - d_b];
                         }
                     }
-                    // Rank of every value: the number of thresholds below it.
-                    for (int u = 0; u < n_used; ++u) {
-                        const float* fv = ftile.data() + static_cast<size_t>(u) * kTileS;
-                        const double* tp = th_pad.data() + static_cast<size_t>(u) * 256;
-                        std::array<int, kTileS> lo{};
-                        for (int step = first_step[static_cast<size_t>(u)]; step > 0; step /= 2)
-                            for (int i = 0; i < m; ++i) lo[static_cast<size_t>(i)] += (static_cast<double>(fv[i]) > tp[lo[static_cast<size_t>(i)] + step - 1]) ? step : 0;
-                        uint8_t* rk = rank.data() + static_cast<size_t>(u) * kTileS;
-                        for (int i = 0; i < m; ++i) rk[i] = std::isfinite(fv[i]) ? static_cast<uint8_t>(lo[static_cast<size_t>(i)]) : kMissing;
-                    }
+                    rank_tile_heap5(ftile.data(), th_pad.data(), first_step.data(), n_used, m, rank.data());
                     sum.fill(baseline);
                     add_heap_trees(htrees.data(), n_trees, rank.data(), sum.data());
                     std::copy_n(sum.begin(), m, out.begin() + static_cast<std::ptrdiff_t>(a));
@@ -4101,9 +4436,9 @@ inline std::pair<std::vector<double>, std::vector<uint8_t>> multi_knockoff_paire
         const size_t g = static_cast<size_t>(pair_id[i]);
         const double sc = scores[i];
         if (is_target[i]) {
-            if (bt_ix[g] < 0 || sc > bt_sc[g]) { bt_sc[g] = sc; bt_ix[g] = i; }
+            if (bt_ix[g] < 0 || (!std::isnan(sc) && (std::isnan(bt_sc[g]) || sc > bt_sc[g]))) { bt_sc[g] = sc; bt_ix[g] = i; }
         } else {
-            if (bd_ix[g] < 0 || sc > bd_sc[g]) { bd_sc[g] = sc; bd_ix[g] = i; }
+            if (bd_ix[g] < 0 || (!std::isnan(sc) && (std::isnan(bd_sc[g]) || sc > bd_sc[g]))) { bd_sc[g] = sc; bd_ix[g] = i; }
         }
     }
 

@@ -29,8 +29,7 @@ class Judge:
             raise ValueError("Judge requires at least one right and one chance row")
         self._odds = math.log(right.size / chance.size)
         self._evidence = ext.fit_evidence(base, more, rows, label, columns, None if like is None else like._evidence, n_threads)
-        start = np.zeros(base.shape[0], dtype=np.float64)
-        start[rows] = odds = self._evidence.fitted
+        odds = np.asarray(self._evidence.fitted, dtype=np.float64)
         far = (label == 0.0) & (odds - self._odds < math.log(_FAR))
         kept_far_mask = far & (self._evidence.lot % _ONE_IN == 0)
         n_kept_far = int(kept_far_mask.sum())
@@ -41,8 +40,14 @@ class Judge:
         else:
             kept = np.arange(rows.size, dtype=np.intp)
             weight = np.ones(rows.size, dtype=np.float32)
+        start_compact = np.ascontiguousarray(odds[kept], dtype=np.float64)
+        if start_compact.size == base.shape[0]:
+            full_s = np.zeros(base.shape[0], dtype=np.float64)
+            full_s[rows[kept]] = start_compact
+            start_compact = full_s
         self._trees = ext.fit_hgb_indexed_cpp(
-            base, more, rows[kept], label[kept], columns, _TREES, _STEP, _SHRINK, _DEPTH, 2 ** _DEPTH - 1, _LEAF, seed, n_threads, start, _SHARE, weight,
+            base, more, rows[kept], label[kept], columns, _TREES, _STEP, _SHRINK, _DEPTH, 2 ** _DEPTH - 1, _LEAF, seed, n_threads,
+            start_compact, _SHARE, weight,
         )
 
     @property
@@ -52,7 +57,10 @@ class Judge:
     def __call__(self, rows: np.ndarray) -> np.ndarray:
         """Log likelihood ratio of right against chance: the odds of the training rows are taken off."""
         rows = np.ascontiguousarray(rows, dtype=np.int32)
-        return self._evidence.score(*self._matrices, rows, self._threads) + ext.score_hgb_trees_indexed(*self._matrices, rows, *self._trees, self._threads) - self._odds
+        return np.asarray(
+            ext.score_judge_indexed(self._evidence, *self._matrices, rows, *self._trees, self._odds, self._threads),
+            dtype=np.float64,
+        )
 
 
 def least_worth(by: np.ndarray, ratio: np.ndarray, n_right: int, given_up: float) -> float:
@@ -61,7 +69,7 @@ def least_worth(by: np.ndarray, ratio: np.ndarray, n_right: int, given_up: float
     `ratio`: log likelihood ratio of every candidate, right against chance; `n_right`: about how many are right."""
     order = np.argsort(by, kind="stable")
     right = 1.0 / (1.0 + np.exp(-np.clip(ratio[order] + math.log(n_right / ratio.size), -700.0, 700.0)))
-    return float(by[order[np.searchsorted(np.cumsum(right), given_up * right.sum())]])
+    return float(by[order[min(int(np.searchsorted(np.cumsum(right), given_up * right.sum())), order.size - 1)]])
 
 
 def look_of(column: str) -> int:

@@ -44,13 +44,20 @@ public:
             snap.searched[static_cast<size_t>(i)] = searched[i] != 0 ? 1 : 0;
             snap.pres[static_cast<size_t>(i)] = static_cast<float>(presence_prob(protein[i], ratio[i], searched[i] != 0));
         }
+        bool has_pos = false;
+        for (int64_t i = 0; i < n; ++i) {
+            if (searched[i] != 0 && std::isfinite(ratio[i]) && ratio[i] > 0.0) { has_pos = true; break; }
+        }
+        snap.has_pos = has_pos;
         snap.hash = hash_snap(snap);
         runs_.push_back(std::move(snap));
-        each(n_threads, [&](int64_t i, std::vector<double>& own) {
-            shown(protein[i], ratio[i], searched[i] != 0, own);
-            double* const to = sum.data() + static_cast<size_t>(i) * K;
-            for (size_t k = 0; k < K; ++k) to[k] += own[k];
-        });
+        if (has_pos) {
+            each(n_threads, [&](int64_t i, std::vector<double>& own) {
+                shown(protein[i], ratio[i], searched[i] != 0, own);
+                double* const to = sum.data() + static_cast<size_t>(i) * K;
+                for (size_t k = 0; k < K; ++k) to[k] += own[k];
+            });
+        }
     }
 
     void learn(int n_threads) {
@@ -93,7 +100,7 @@ public:
         std::vector<Donor> donors;
         donors.reserve(runs_.size());
         for (size_t r = 0; r < runs_.size(); ++r) {
-            if (static_cast<int>(r) == self_idx) continue;
+            if (static_cast<int>(r) == self_idx || !runs_[r].has_pos) continue;
             const auto& d = runs_[r];
             double cnt = 0.0, sx = 0.0, sy = 0.0;
             for (int64_t i = 0; i < n; ++i) {
@@ -154,6 +161,7 @@ private:
         std::vector<float> protein, ratio, pres;
         std::vector<uint8_t> searched;
         uint64_t hash = 0;
+        bool has_pos = false;
     };
     int64_t n;
     size_t K;

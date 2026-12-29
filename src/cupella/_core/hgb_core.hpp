@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -30,7 +31,7 @@
 #endif
 
 #if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && !defined(__SANITIZE_ADDRESS__)
-#define CUPELLA_HGB_CLONES __attribute__((target_clones("default", "avx2"), noinline))
+#define CUPELLA_HGB_CLONES __attribute__((target_clones("default", "avx2", "avx512f"), noinline))
 #else
 #define CUPELLA_HGB_CLONES
 #endif
@@ -159,7 +160,7 @@ inline bool logistic_deriv(float y, double raw, float& g_out, float& h_out) noex
     return std::isfinite(g_out) && std::isfinite(h_out);
 }
 
-inline Split best_split_col(
+CUPELLA_HGB_CLONES inline Split best_split_col(
     const Bin* b, int col, int n_bins, uint8_t has_nan,
     const Node& u, int min_leaf, double l2
 ) noexcept {
@@ -1055,7 +1056,8 @@ inline HgbModel fit_hgb_indexed_cpp(
     const int32_t* col_map, int32_t d_use,
     int max_iter, double lr, double l2_reg,
     int max_depth, int max_leaf_nodes, int min_samples_leaf,
-    uint64_t seed, int n_threads, const double* start = nullptr, double columns = 1.0, const float* weight = nullptr
+    uint64_t seed, int n_threads, const double* start = nullptr, double columns = 1.0, const float* weight = nullptr,
+    bool start_is_compact = false
 ) {
     if (!(columns > 0.0 && columns <= 1.0)) throw std::invalid_argument("fit_hgb_indexed_cpp: columns must be in (0, 1]");
     if (n_fit < 2 || max_iter < 1 || !fit_idx) throw std::invalid_argument("Invalid HGB input dimensions");
@@ -1069,7 +1071,7 @@ inline HgbModel fit_hgb_indexed_cpp(
     mdl.tree_off.push_back(0);
     auto bd = hgb_detail::bin_indexed_f32(X_base, d_base, X_dyn, d_dyn, fit_idx, n_fit, col_map, d_use, seed, n_threads, weight);
     hgb_detail::FlatForest forest(bd, col_map, hgb_detail::LogisticLoss{y_fit, n_fit, weight}, b0, lr, l2_reg, max_depth, max_leaf_nodes, min_samples_leaf);
-    if (start) for (int32_t i = 0; i < n_fit; ++i) forest.raw[static_cast<size_t>(i)] = start[fit_idx[i]];
+    if (start) for (int32_t i = 0; i < n_fit; ++i) forest.raw[static_cast<size_t>(i)] = start_is_compact ? start[i] : start[fit_idx[i]];
     forest.part = columns;
     forest.draw = seed;
     int rc = forest.grow_trees(max_iter, true, n_threads, mdl);

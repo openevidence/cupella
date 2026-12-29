@@ -137,13 +137,13 @@ def _experiment(rng: np.random.Generator, changed: float = 0.25, foreign: bool =
     protein = np.repeat(np.arange(n_proteins), size)
     precursor = np.arange(protein.size)
     twice = rng.random(protein.size) < 0.2                      # some precursors have two spectra
-    protein, precursor = np.append(protein, protein[twice]), np.append(precursor, precursor[twice])
+    protein, precursor = np.concatenate([protein, protein[twice]]), np.concatenate([precursor, precursor[twice]])
     n = protein.size
     s = _signals(rng, n)
     level = np.ones((n_proteins, 16))
     is_changed = rng.random(n_proteins) < changed
     level[np.ix_(is_changed, np.arange(12, 16))] = 0.25
-    level *= np.append(0.0, np.ones(15)) if loading is None else loading
+    level *= np.concatenate([[0.0], np.ones(15)]) if loading is None else loading
     own_total = np.exp(rng.normal(9.0, 1.0, n))
     odds = np.exp(rng.normal(-0.5, 1.2, n)) if foreign else np.full(n, 1e-9)
     average = (level[protein] * own_total[:, None]).sum(axis=0)
@@ -251,7 +251,7 @@ def _two_voltages(voltages: tuple[float, float] | None) -> tuple[object, float]:
             peaks = [(mono + k * 1.00335 / 2, 1e6 * shape * a) for k, a in enumerate((1.0, 0.7, 0.3))] if lane == 0 else [(mono + 0.21, 5e6)]
             scans.append((1, t, 0.0, peaks + [(500.0 + 7.0 * k, 1e4) for k in range(12)], lane))
             scans.append((2, t + 0.004, mono, [(300.0, 10.0)], lane))
-    offsets = np.append(0, np.cumsum([len(s[3]) for s in scans]))
+    offsets = np.concatenate([[0], np.cumsum([len(s[3]) for s in scans])])
     mz, height = (np.array([p[i] for s in scans for p in sorted(s[3])]) for i in (0, 1))
     n = len(scans)
     level, target = np.array([s[0] for s in scans], np.uint8), np.array([s[2] for s in scans])

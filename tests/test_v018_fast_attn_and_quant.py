@@ -1,4 +1,4 @@
-"""Tests for v0.18.0 fast zero-libm SpecAttnModel (L<=127, 512 KB stack) and antisymmetric frustrated-cycle normalization."""
+"""Tests for fast zero-libm SpecAttnModel (L<=127, 512 KB stack) and antisymmetric frustrated-cycle normalization."""
 from __future__ import annotations
 
 import threading

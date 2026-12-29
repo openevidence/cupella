@@ -114,6 +114,175 @@ struct Centroid {
     int32_t points;
 };
 
+// The detector measures integer time bins, scans and ion currents. Keep
+// centroids in those coordinates until a spectrum is needed. A fractional
+// coordinate is stored as an integer sum divided by the total current *only*
+// if this recovers the very same double. Otherwise use a literal. No bits of
+// m/z or mobility are truncated, and point counts never enter this choice.
+struct PackedRun {
+    struct Page {
+        MassScale::Frame frame{};
+        size_t count = 0;
+        std::vector<uint32_t> words;
+        // A block can be visited without decoding the words that precede it.
+        // Use actual extrema, not an assumption of perfect mass ordering.
+        static constexpr size_t stride = 256;
+        struct Block { size_t offset; int64_t previous; double low, high; };
+        std::vector<Block> blocks;
+        static constexpr double kMaxBin = 1e14;
+        void encode(const MassScale::Frame& calibration, const std::vector<Centroid>& ions,
+                    int32_t least, size_t scans, std::vector<uint32_t>& buffer, bool survey) {
+            frame = calibration;
+            count = 0;
+            blocks.clear();
+            buffer.clear();
+            int64_t last = 0;
+            for (const auto& p : ions) {
+                if (p.points < least) continue;
+                if (survey) {
+                    if (!(count % stride)) blocks.push_back({buffer.size(), last, std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()});
+                    auto& b = blocks.back();
+                    const double mz = std::isfinite(p.bin) ? frame.mz(p.bin) : std::numeric_limits<double>::quiet_NaN();
+                    if (std::isfinite(mz)) { b.low = std::min(b.low, mz); b.high = std::max(b.high, mz); }
+                }
+                ++count;
+                const bool bin_ok = std::isfinite(p.bin) && p.bin >= 0.0 && p.bin <= kMaxBin;
+                const bool scan_ok = std::isfinite(p.scan) && p.scan >= 0.0 && p.scan <= kMaxBin;
+                if (bin_ok && scan_ok && std::isfinite(p.signal) && p.signal > 0.f && p.signal < 32768.f && p.signal == std::floor(p.signal)) {
+                    const int64_t bin = static_cast<int64_t>(p.bin);
+                    const int64_t delta = bin - last;
+                    if (delta >= 0) {
+                        const auto n = static_cast<uint32_t>(p.signal);
+                        if (n < 8192 && delta < 256 && p.scan < 1024. && p.scan == std::floor(p.scan) && p.bin == double(bin)) {
+                            last = bin;
+                            buffer.push_back((uint32_t(delta) << 23) | (uint32_t(p.scan) << 13) | n);
+                            continue;
+                        }
+                        if (scans > 0 && p.scan < double(scans)) {
+                            const auto bn = static_cast<int64_t>(std::llround(p.bin * double(n)));
+                            const auto sn = static_cast<int64_t>(std::llround(p.scan * double(n)));
+                            const int64_t r = bn - bin * static_cast<int64_t>(n);
+                            if (r >= 0 && r < static_cast<int64_t>(n) && sn >= 0 && double(bn) / double(n) == p.bin && double(sn) / double(n) == p.scan) {
+                                const uint64_t width = uint64_t(scans) * n;
+                                if (width > 0 && uint64_t(sn) < width && uint64_t(sn) <= UINT32_MAX &&
+                                    uint64_t(delta) <= (UINT32_MAX - uint64_t(sn)) / width) {
+                                    last = bin;
+                                    buffer.push_back(0x80000000U | (uint32_t(r) << 15) | n);
+                                    buffer.push_back(uint32_t(uint64_t(delta) * width + uint64_t(sn)));
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (bin_ok) last = static_cast<int64_t>(p.bin);
+                const size_t i = buffer.size();
+                buffer.resize(i + 6);
+                buffer[i] = 0xc0000000U;
+                std::memcpy(buffer.data() + i + 1, &p.bin, sizeof(double));
+                std::memcpy(buffer.data() + i + 3, &p.scan, sizeof(double));
+                std::memcpy(buffer.data() + i + 5, &p.signal, sizeof(float));
+            }
+            words.assign(buffer.begin(), buffer.end());
+        }
+        template <class F>
+        void each(const std::vector<double>& scale, F emit, double low = -std::numeric_limits<double>::infinity(),
+                  double high = std::numeric_limits<double>::infinity()) const {
+            const bool ranged = !blocks.empty() && (std::isfinite(low) || std::isfinite(high));
+            const uint32_t* p = words.data();
+            int64_t last = 0;
+            for (size_t i = 0; i < count; ++i) {
+                if (ranged && i % stride == 0) {
+                    while (i < count && (blocks[i / stride].high < low || blocks[i / stride].low > high)) i += stride;
+                    if (i >= count) break;
+                    const auto& b = blocks[i / stride];
+                    p = words.data() + b.offset; last = b.previous;
+                }
+                const uint32_t code = *p++;
+                double bin, scan;
+                float signal;
+                if (code < 0x80000000U) {
+                    last += code >> 23;
+                    bin = double(last); scan = double((code >> 13) & 1023U); signal = float(code & 8191U);
+                } else if (code < 0xc0000000U) {
+                    const uint32_t n = code & 32767U;
+                    const uint64_t y = *p++, width = uint64_t(scale.size()) * n;
+                    last += int64_t(y / width);
+                    bin = double(last * n + ((code >> 15) & 32767U)) / n;
+                    scan = double(y % width) / n;
+                    signal = float(n);
+                } else {
+                    std::memcpy(&bin, p, sizeof(double));
+                    std::memcpy(&scan, p + 2, sizeof(double));
+                    std::memcpy(&signal, p + 4, sizeof(float));
+                    p += 5;
+                    if (std::isfinite(bin) && bin >= 0.0 && bin <= kMaxBin) last = static_cast<int64_t>(bin);
+                }
+                float u = 0.0f;
+                if (scale.size() >= 2 && std::isfinite(scan)) {
+                    const double cs = std::clamp(scan, 0.0, static_cast<double>(scale.size() - 2));
+                    const size_t k = static_cast<size_t>(cs);
+                    u = static_cast<float>(scale[k] + (scan - static_cast<double>(k)) * (scale[k + 1] - scale[k]));
+                }
+                emit(i, frame.mz(bin), signal, u);
+            }
+        }
+    };
+
+    SpectraRun layout;                 // metadata only; decoded arrays are separate SpectraRuns
+    std::vector<double> mobility;
+    std::vector<Page> pages;
+
+    void finish(SpectraRun& run) {
+        const auto hash = [&](int64_t s) {
+            uint64_t h = 14695981039346656037ULL;
+            pages[size_t(s)].each(mobility, [&](size_t, double m, float signal, float) {
+                uint64_t a; uint32_t b;
+                std::memcpy(&a, &m, sizeof(a)); std::memcpy(&b, &signal, sizeof(b));
+                h ^= a; h *= 1099511628211ULL; h ^= b; h *= 1099511628211ULL;
+            });
+            return h;
+        };
+        const auto perm = canonical_spectra(run, hash);
+        if (!perm.empty()) {
+            std::vector<Page> ordered(pages.size());
+            for (size_t i = 0; i < perm.size(); ++i) ordered[i] = std::move(pages[size_t(perm[i])]);
+            pages.swap(ordered);
+        }
+        layout = std::move(run);
+    }
+
+    // Preserve physical spectrum indices. Missing spectra are represented by
+    // zero-length spans; the selected spectra have their complete peak arrays.
+    SpectraRun open(const int32_t* scans, int64_t n, [[maybe_unused]] int nt) const {
+        SpectraRun out = layout;
+        auto& offset = out.offsets;
+        std::fill(offset.begin(), offset.end(), int64_t(0));
+        std::vector<int32_t> need;
+        need.reserve(size_t(n));
+        for (int64_t i = 0; i < n; ++i) {
+            if (scans[i] < 0 || size_t(scans[i]) >= pages.size()) throw std::out_of_range("spectrum index out of range");
+            const size_t s = size_t(scans[i]);
+            if (!offset[s+1] && pages[s].count) {
+                need.push_back(scans[i]); offset[s+1] = int64_t(pages[s].count);
+            }
+        }
+        for (size_t i = 1; i < offset.size(); ++i) offset[i] += offset[i-1];
+        const size_t count = offset.empty() ? 0 : size_t(offset.back());
+        out.mz.resize(count); out.intensity.resize(count); out.mobility.resize(count);
+#ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic, 1) num_threads(std::max(nt, 1))
+#endif
+        for (int64_t i = 0; i < int64_t(need.size()); ++i) {
+            const size_t s = size_t(need[size_t(i)]), first = size_t(offset[s]);
+            pages[s].each(mobility, [&](size_t j, double m, float y, float u) {
+                out.mz[first+j] = m; out.intensity[first+j] = y; out.mobility[first+j] = u;
+            });
+        }
+        return out;
+    }
+};
+
 class Centroids {
     Spread spread;
     int reach_scans, reach_bins, climb_scans, climb_bins;
@@ -232,9 +401,9 @@ struct Spectra {                        // one entry per spectrum, in the order 
     std::vector<int32_t> charge;
 };
 
-// Reads about a thousand pieces at a time, so that little more than the finished spectra is in memory.
+// Decode a bounded block of frames at once. The block size affects staging only.
 inline SpectraRun read(const Frames& frames, const std::vector<double>& temperature1, const std::vector<double>& temperature2, const MassScale& scale, const std::vector<double>& mobility,
-                       const Pieces& pieces, const Spectra& spectra, const Spread& spread, const std::array<int32_t, 2>& least_points, int64_t n_points, int n_threads) {
+                       const Pieces& pieces, const Spectra& spectra, const Spread& spread, const std::array<int32_t, 2>& least_points, int64_t n_points, int n_threads, PackedRun* packed = nullptr) {
     constexpr size_t kPieces = 1024;
     const size_t n = spectra.level.size();
     const size_t n_frames = frames.offset.size();
@@ -257,24 +426,40 @@ inline SpectraRun read(const Frames& frames, const std::vector<double>& temperat
         const size_t k = std::min(static_cast<size_t>(std::max(0.0, scan)), mobility.size() - 2);
         return static_cast<float>(mobility[k] + (scan - static_cast<double>(k)) * (mobility[k + 1] - mobility[k]));
     };
-    struct Peaks { std::vector<double> mz; std::vector<float> signal, mobility; };
+    // Bound scratch by the number of readers, not by the number of spectra
+    // in a batch. A survey can be hundreds of times larger than the pieces
+    // around it and can fall at a different position in every batch.
+    struct Worker {
+        Frames::Reader reader;
+        Centroids centroid;
+        std::vector<Point> frame, points;
+        std::vector<Centroid> found;
+        std::vector<double> mz;
+        std::vector<float> signal, mobility;
+        std::vector<uint32_t> encoded;
+        Worker(const Frames& f, const Spread& s) : reader(f), centroid(s) {}
+    };
+    struct Span { const Worker* worker = nullptr; size_t lo = 0, hi = 0; };
     struct Piece { int32_t frame, piece; };
-    std::vector<Peaks> peaks;
-    std::vector<Piece> wanted;                          // the pieces at hand by frame, and where every frame starts
-    std::vector<size_t> starts;
-    std::vector<std::vector<Point>> kept;               // their points
-    std::vector<size_t> place(pieces.frame.size(), 0);  // of a piece among those at hand
+    std::vector<Piece> wanted;
+    std::vector<size_t> starts, place(pieces.frame.size());
+    std::vector<std::vector<Point>> kept;   // only spectra spanning more than one piece
     SpectraRun run;
     run.offsets.assign(1, 0);
-    const size_t est_pts = static_cast<size_t>(std::max<int64_t>(0, n_points / 4));
-    run.mz.reserve(est_pts); run.intensity.reserve(est_pts); run.mobility.reserve(est_pts);
+    if (packed) { packed->mobility = mobility; packed->pages.resize(n); }
+    else {
+        run.mz.reserve(static_cast<size_t>(n_points)); run.intensity.reserve(static_cast<size_t>(n_points)); run.mobility.reserve(static_cast<size_t>(n_points));
+    }
     std::string error;
     std::atomic<bool> failed{false};
 #ifdef _OPENMP
     const int nt = n_threads > 0 ? n_threads : omp_get_max_threads();
 #else
     (void)n_threads;
+    constexpr int nt = 1;
 #endif
+    std::vector<std::unique_ptr<Worker>> workers;
+    for (int i = 0; i < nt; ++i) workers.push_back(std::make_unique<Worker>(frames, spread));
     for (size_t begin = 0, end = 0; begin < n; begin = end) {
         wanted.clear();
         for (; end < n && wanted.size() < kPieces; ++end) for (const int32_t k : of_spectrum[end]) wanted.push_back({pieces.frame[static_cast<size_t>(k)], k});
@@ -286,11 +471,17 @@ inline SpectraRun read(const Frames& frames, const std::vector<double>& temperat
         }
         starts.push_back(wanted.size());
         kept.resize(std::max(kept.size(), wanted.size()));
-        peaks.resize(std::max(peaks.size(), end - begin));
+        std::vector<Span> peaks(end - begin);
 #ifdef _OPENMP
         #pragma omp parallel num_threads(nt)
 #endif
         {
+#ifdef _OPENMP
+            Worker& w = *workers[static_cast<size_t>(omp_get_thread_num())];
+#else
+            Worker& w = *workers[0];
+#endif
+            w.mz.clear(); w.signal.clear(); w.mobility.clear();
             const auto guarded = [&](auto&& work) {
                 if (failed) return;
                 try { work(); } catch (const std::exception& e) {
@@ -300,51 +491,69 @@ inline SpectraRun read(const Frames& frames, const std::vector<double>& temperat
                     { error = e.what(); failed = true; }
                 }
             };
-            std::unique_ptr<Frames::Reader> reader;
-            guarded([&] { reader = std::make_unique<Frames::Reader>(frames); });
-            Centroids join(spread);
-            std::vector<Point> points;
-            std::vector<Centroid> found;
+            const auto emit = [&](size_t s, size_t first) {
+                w.centroid(w.points, w.found);
+                const auto at = scale.at(temperature1[first], temperature2[first]);
+                const int32_t least = least_points[spectra.level[s] == 1 ? 0 : 1];
+                if (packed) {
+                    packed->pages[s].encode(at, w.found, least, mobility.size(), w.encoded, spectra.level[s] == 1);
+                    return;
+                }
+                const size_t lo = w.mz.size();
+                for (const auto& c : w.found) if (c.points >= least) {
+                    w.mz.push_back(at.mz(c.bin)); w.signal.push_back(c.signal); w.mobility.push_back(mobility_at(c.scan));
+                }
+                peaks[s - begin] = {&w, lo, w.mz.size()};
+            };
 #ifdef _OPENMP
             #pragma omp for schedule(dynamic, 1)
 #endif
             for (int64_t f = 0; f < static_cast<int64_t>(starts.size()) - 1; ++f) guarded([&] {
                 const size_t first = starts[static_cast<size_t>(f)], last = starts[static_cast<size_t>(f) + 1];
-                reader->points(wanted[first].frame, points);
+                w.reader.points(wanted[first].frame, w.frame);
                 for (size_t i = first; i < last; ++i) {
                     const size_t k = static_cast<size_t>(wanted[i].piece);
+                    const size_t s = static_cast<size_t>(pieces.spectrum[k]);
                     const auto by_scan = [](const Point& q, int32_t scan) { return q.scan < scan; };
-                    const auto a = std::lower_bound(points.begin(), points.end(), pieces.from[k], by_scan);
-                    kept[i].assign(a, std::lower_bound(a, points.end(), pieces.to[k], by_scan));
+                    const auto a = std::lower_bound(w.frame.begin(), w.frame.end(), pieces.from[k], by_scan);
+                    const auto b = std::lower_bound(a, w.frame.end(), pieces.to[k], by_scan);
+                    if (of_spectrum[s].size() == 1) {
+                        w.points.assign(a, b);
+                        emit(s, static_cast<size_t>(wanted[i].frame));
+                    } else kept[i].assign(a, b);
                 }
             });
 #ifdef _OPENMP
             #pragma omp for schedule(dynamic, 1)
 #endif
             for (int64_t s = static_cast<int64_t>(begin); s < static_cast<int64_t>(end); ++s) guarded([&] {
-                const std::vector<int32_t>& own = of_spectrum[static_cast<size_t>(s)];
-                points.clear();
-                for (const int32_t k : own) { const std::vector<Point>& more = kept[place[static_cast<size_t>(k)]]; points.insert(points.end(), more.begin(), more.end()); }
-                if (own.size() > 1) std::stable_sort(points.begin(), points.end(), [](const Point& x, const Point& y) { return x.scan < y.scan; });
-                join(points, found);
-                Peaks& out = peaks[static_cast<size_t>(s) - begin];
-                out.mz.clear(); out.signal.clear(); out.mobility.clear();
-                if (own.empty()) return;
-                const size_t first = static_cast<size_t>(pieces.frame[static_cast<size_t>(own.front())]);
-                const MassScale::Frame at = scale.at(temperature1[first], temperature2[first]);
-                const int32_t least = least_points[spectra.level[static_cast<size_t>(s)] == 1 ? 0 : 1];
-                for (const Centroid& c : found) if (c.points >= least) { out.mz.push_back(at.mz(c.bin)); out.signal.push_back(c.signal); out.mobility.push_back(mobility_at(c.scan)); }
+                const auto& own = of_spectrum[static_cast<size_t>(s)];
+                if (own.size() <= 1) return;
+                w.points.clear();
+                for (const int32_t k : own) {
+                    const auto& more = kept[place[static_cast<size_t>(k)]];
+                    w.points.insert(w.points.end(), more.begin(), more.end());
+                }
+                std::stable_sort(w.points.begin(), w.points.end(), [](const Point& x, const Point& y) { return x.scan < y.scan; });
+                emit(static_cast<size_t>(s), static_cast<size_t>(pieces.frame[static_cast<size_t>(own.front())]));
             });
         }
         if (failed) throw std::runtime_error(error);
-        for (size_t s = begin; s < end; ++s) {
-            const Peaks& q = peaks[s - begin];
-            run.mz.insert(run.mz.end(), q.mz.begin(), q.mz.end()); run.intensity.insert(run.intensity.end(), q.signal.begin(), q.signal.end()); run.mobility.insert(run.mobility.end(), q.mobility.begin(), q.mobility.end());
+        // Gather in canonical spectrum order, independent of OpenMP schedule.
+        if (packed) {
+            for (size_t s = begin; s < end; ++s) run.offsets.push_back(run.offsets.back() + int64_t(packed->pages[s].count));
+            continue;
+        }
+        for (const auto& p : peaks) {
+            if (p.hi > p.lo) {
+                const Worker& w = *p.worker;
+                run.mz.insert(run.mz.end(), w.mz.begin() + p.lo, w.mz.begin() + p.hi);
+                run.intensity.insert(run.intensity.end(), w.signal.begin() + p.lo, w.signal.begin() + p.hi);
+                run.mobility.insert(run.mobility.end(), w.mobility.begin() + p.lo, w.mobility.begin() + p.hi);
+            }
             run.offsets.push_back(static_cast<int64_t>(run.mz.size()));
         }
     }
-    { std::vector<Peaks>().swap(peaks); std::vector<std::vector<Point>>().swap(kept); std::vector<Piece>().swap(wanted); std::vector<size_t>().swap(starts); std::vector<size_t>().swap(place); }
-    run.mz.shrink_to_fit(); run.intensity.shrink_to_fit(); run.mobility.shrink_to_fit();
     run.mobility_peak = spread.scans * std::abs(mobility.back() - mobility.front()) / static_cast<double>(mobility.size() - 1);
     run.n_spectra = static_cast<int64_t>(n);
     run.ms_level = spectra.level; run.rt_min = spectra.minute; run.precursor_mz = spectra.precursor; run.iso_lower = spectra.lower; run.iso_upper = spectra.upper; run.precursor_charge = spectra.charge;
@@ -361,7 +570,7 @@ inline SpectraRun read(const Frames& frames, const std::vector<double>& temperat
         run.mobility_lo[s] = static_cast<float>(std::min(a, b)); run.mobility_hi[s] = static_cast<float>(std::max(a, b));
     }
     for (size_t s = 0; s < n; ++s) { run.iso_target[s] = 0.5 * (spectra.lower[s] + spectra.upper[s]); run.scan_num[s] = static_cast<int32_t>(s) + 1; }
-    canonicalize_run_order(run);
+    if (packed) packed->finish(run); else canonicalize_run_order(run);
     return run;
 }
 

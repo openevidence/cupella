@@ -263,8 +263,8 @@ def _simulated_run(d: Path, seed: int, oxidized: float = 0.0) -> dict:
         both = np.array([i for i, p in enumerate(present) if "M" in p and rng.random() < oxidized])
         for i in both.tolist():
             shown.append(present[i]); delta.append(np.where(np.arange(len(present[i])) == present[i].index("M"), OXIDATION, 0.0))
-        apex = np.append(apex, apex[both] - np.where(rng.random(both.size) < 0.5, 0.0, rng.uniform(8, 25, both.size)))
-        z, amount = np.append(z, z[both]), np.append(amount, amount[both] * rng.uniform(0.2, 1.0, both.size))
+        apex = np.concatenate([apex, apex[both] - np.where(rng.random(both.size) < 0.5, 0.0, rng.uniform(8, 25, both.size))])
+        z, amount = np.concatenate([z, z[both]]), np.concatenate([amount, amount[both] * rng.uniform(0.2, 1.0, both.size)])
     ions = [_fragments(p, int(c), s) for p, c, s in zip(shown, z, delta)]
     pmz = np.array([i[2] for i in ions])
     windows = [(400.0 + 40.0 * k, 440.0 + 40.0 * k) for k in range(15)]
@@ -321,10 +321,10 @@ def test_a_run_is_searched_with_the_library_it_makes(dia: dict, monkeypatch: pyt
     # and its RT and ion shares are predicted symmetrically from its own sequence.
     lib = made["library"]
     start = np.flatnonzero(lib.decoy_rank == 0)
-    group = np.arange(lib.n_prec) - np.repeat(start, np.diff(np.append(start, lib.n_prec)))
-    assert (np.diff(np.append(start, lib.n_prec)) % 3 == 1).all() and (lib.decoy_rank == np.where(group == 0, 0, (group - 1) % 3 + 1)).all()
+    group = np.arange(lib.n_prec) - np.repeat(start, np.diff(np.concatenate([start, [lib.n_prec]])))
+    assert (np.diff(np.concatenate([start, [lib.n_prec]])) % 3 == 1).all() and (lib.decoy_rank == np.where(group == 0, 0, (group - 1) % 3 + 1)).all()
     for col in (np.where(lib.displaced, 0.0, lib.precursor_mz), lib.charge, lib.pair_id):
-        same = col == np.repeat(col[start], np.diff(np.append(start, lib.n_prec)))
+        same = col == np.repeat(col[start], np.diff(np.concatenate([start, [lib.n_prec]])))
         assert (same | (lib.displaced & (col == 0.0))).all()
     assert np.isfinite(lib.irt).all() and (np.diff(lib.frag_offsets) >= 4).all()
     # Decoys that test the charge: everything of their target but the precursor, which is in another isolation window.
@@ -407,7 +407,7 @@ def test_oxidized_forms_are_called_where_they_are_and_not_beside_every_peptide(t
     # A modified form of a peptide that was met has decoys with its peptide and another modification; of others nothing is known.
     lib = result.own_library
     start = np.flatnonzero(lib.decoy_rank == 0)
-    size = np.diff(np.append(start, lib.n_prec))
+    size = np.diff(np.concatenate([start, [lib.n_prec]]))
     modified = (lib.stratum[start] & 0xFFFFFF) > 0
     away = np.abs(lib.precursor_mz - np.repeat(lib.precursor_mz[start], size)) * lib.charge
     tested = np.add.reduceat(lib.displaced & (away < 7), start)

@@ -105,7 +105,7 @@ def fit_weights(first: np.ndarray, staying: np.ndarray, possible: np.ndarray, ev
     start = np.flatnonzero(np.concatenate(([True], match[1:] != match[:-1])))
     if start.size == 0:
         return SiteModel.weights
-    own = np.repeat(np.arange(start.size), np.diff(np.append(start, match.size)))
+    own = np.repeat(np.arange(start.size), np.diff(np.concatenate([start, [match.size]])))
     n = np.bincount(own)
     n_possible = np.bincount(own, weights=possible_b.astype(np.float64))
     told = (n_possible > 0) & (n_possible < n)

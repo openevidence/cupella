@@ -163,7 +163,7 @@ def _isotope_share(heavy: np.ndarray, n: int) -> np.ndarray:
 
 def _lower(average: np.ndarray, n: int) -> np.ndarray:
     """Average composition by place as precursors with 0 to n - 1 heavy isotopes show it (n x places): so many places lower."""
-    return np.array([np.append(average[k:], np.zeros(min(k, average.size))) for k in range(n)])
+    return np.array([np.concatenate([average[k:], np.zeros(min(k, average.size))]) for k in range(n)])
 
 
 def transmission(s: LabelSignals, use: np.ndarray, average: np.ndarray, step: float = 0.1) -> np.ndarray:
@@ -243,9 +243,9 @@ class Levels:
         of_p = g[self.first_p]
         self.first_g = np.flatnonzero(np.concatenate(([True], of_p[1:] != of_p[:-1])))
         self.protein = of_p[self.first_g]                                       # code of every protein
-        self.of_p = np.repeat(np.arange(self.first_g.size), np.diff(np.append(self.first_g, of_p.size)))
+        self.of_p = np.repeat(np.arange(self.first_g.size), np.diff(np.concatenate([self.first_g, [of_p.size]])))
         self.p = np.empty(g.size, dtype=np.int64)                               # precursor and protein of every row
-        self.p[self.order] = np.repeat(np.arange(self.first_p.size), np.diff(np.append(self.first_p, g.size)))
+        self.p[self.order] = np.repeat(np.arange(self.first_p.size), np.diff(np.concatenate([self.first_p, [g.size]])))
         self.g = self.of_p[self.p]
 
     def precursors(self, x: np.ndarray) -> np.ndarray:
@@ -479,9 +479,9 @@ def foreign_share(reporter: np.ndarray, measured: np.ndarray, guess: np.ndarray,
             t, e = own_share(x[:-1]), float(np.exp(np.clip(x[-1], -5.0, 5.0)))
             off = (e * g2 * t - g1) * e / over
             value = float((0.5 * e * g2 * t ** 2 - g1 * t).sum()) * e / over + 0.5 * (float((prior * x[:-1] ** 2).sum()) + known * (x[-1] - level) ** 2 + x[-1] ** 2)
-            return value, np.append(prior * x[:-1] - slopes(x[:-1]).T @ off, float((off * t).sum()) + known * (x[-1] - level) + x[-1])
+            return value, np.concatenate([prior * x[:-1] - slopes(x[:-1]).T @ off, [float((off * t).sum()) + known * (x[-1] - level) + x[-1]]])
 
-        found = minimize(risk, np.append(theta, 0.0), jac=True, method="BFGS", options={"maxiter": 200, "gtol": 1e-6}).x[:-1]
+        found = minimize(risk, np.concatenate([theta, [0.0]]), jac=True, method="BFGS", options={"maxiter": 200, "gtol": 1e-6}).x[:-1]
         moved = float(np.abs(found - theta).max())
         theta = theta + min(1.0, 5.0 / steps) * (found - theta)   # shorter steps for a run that swings
         if moved < tolerance:

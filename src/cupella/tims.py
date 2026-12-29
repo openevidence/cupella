@@ -66,17 +66,17 @@ def _spread(ext: Any, path: str, offset: np.ndarray, scans: np.ndarray, frames: 
     return float(np.clip(at / (1.17741 * np.sqrt(2.0)), 2.0, 40.0)), float(np.clip(bins, 0.5, 3.0))
 
 
-def read_tims(ext: Any, folder: Path, n_threads: int = 0) -> Any:
+def read_tims(ext: Any, folder: Path, n_threads: int = 0, *, compact: bool | None = False) -> Any:
     """Read a .d folder: survey frames as one spectrum each, fragment frames as one spectrum per isolation window (dia-PASEF) or per precursor, all its
     frames together (dda-PASEF)."""
     t = _Tables(folder)
     try:
-        return _read_tims_tables(ext, folder, t, n_threads)
+        return _read_tims_tables(ext, folder, t, n_threads, compact)
     finally:
         t.db.close()
 
 
-def _read_tims_tables(ext: Any, folder: Path, t: _Tables, n_threads: int = 0) -> Any:
+def _read_tims_tables(ext: Any, folder: Path, t: _Tables, n_threads: int = 0, compact: bool | None = False) -> Any:
     if int(t.meta.get("TimsCompressionType", 2)) != 2:
         raise ValueError(f"{folder.name}: timsTOF data of this old kind cannot be read")
     path = str(folder / "analysis.tdf_bin")
@@ -119,11 +119,12 @@ def _read_tims_tables(ext: Any, folder: Path, t: _Tables, n_threads: int = 0) ->
     first = pieces.drop_duplicates("spectrum").sort_values(["minute", "level", "lower", "upper", "precursor", "charge", "to"], ascending=[True, True, True, True, True, True, False], kind="stable")
     pieces["spectrum"] = pd.Series(np.arange(len(first)), index=first["spectrum"].to_numpy()).loc[pieces["spectrum"].to_numpy()].to_numpy()
     mobility = _mobility_scale(t, int(frames["TimsCalibration"].iloc[0]), int(scans.max()))
+    survey = survey[np.argsort(minute[survey], kind="stable")]
     sample = survey[np.unique(np.linspace(0.2 * survey.size, 0.8 * survey.size, 8).astype(np.int64))] if survey.size > 10 else survey
     spread = _spread(ext, path, offset, scans, sample.astype(np.int32)) if sample.size else (8.0, 1.0)
     return ext.read_tims(
         path, offset, scans, frames["T1"].to_numpy(np.float64), frames["T2"].to_numpy(np.float64), _mass_scale(t, int(frames["MzCalibration"].iloc[0])), mobility,
         pieces["frame"].to_numpy(np.int32), pieces["spectrum"].to_numpy(np.int32), pieces["from"].to_numpy(np.int32), pieces["to"].to_numpy(np.int32),
         first["level"].to_numpy(np.uint8), first["minute"].to_numpy(np.float32), first["precursor"].to_numpy(np.float64), first["lower"].to_numpy(np.float64), first["upper"].to_numpy(np.float64), first["charge"].to_numpy(np.int32),
-        spread, LEAST_POINTS, (int(frames["NumPeaks"].iloc[np.unique(pieces["frame"].to_numpy())].sum()) if len(pieces) else 0), n_threads,
+        spread, LEAST_POINTS, (int(frames["NumPeaks"].iloc[np.unique(pieces["frame"].to_numpy())].sum()) if len(pieces) else 0), n_threads, (bool(len(windows)) and not len(pasef)) if compact is None else compact,
     )

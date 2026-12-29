@@ -194,7 +194,7 @@ def with_relatives(q: np.ndarray, score: np.ndarray, is_target: np.ndarray, rela
     order = np.lexsort((rel, -score))
     t = is_target[order].astype(np.float64)
     both = q_arr[order] + np.cumsum(t * rel[order]) / np.maximum(np.cumsum(t), 1.0)
-    last = np.flatnonzero(np.append(np.diff(score[order]) != 0.0, True))        # equal scores share their fate
+    last = np.flatnonzero(np.concatenate([np.diff(score[order]) != 0.0, [True]]))        # equal scores share their fate
     least = np.minimum.accumulate(both[last][::-1])[::-1]
     out = np.empty(q_arr.size, dtype=np.float64)
     out[order] = np.minimum(1.0, least[np.searchsorted(last, np.arange(q_arr.size))])

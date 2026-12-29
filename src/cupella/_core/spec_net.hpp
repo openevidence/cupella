@@ -19,7 +19,7 @@
 #include <omp.h>
 #endif
 
-#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(__linux__) && defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && !defined(__SANITIZE_ADDRESS__)
 #define CUPELLA_SPEC_CLONES __attribute__((target_clones("default", "avx2", "avx512f"), noinline))
 #else
 #define CUPELLA_SPEC_CLONES
@@ -161,7 +161,7 @@ CUPELLA_SPEC_CLONES inline void conv_bwd_32(
     for (int t = 0; t < L; ++t) {
         const float* dz = dz_buf + t * kDim;
         for (int j = 0; j < kDim; j += 4) {
-            int row[4], n = 0;
+            int row[4] = {}, n = 0;
             for (int q = j; q < j + 4; ++q) if (dz[q] != 0.0f) row[n++] = q;
             if (n == 0) continue;
             const float g0 = dz[row[0]], g1 = n > 1 ? dz[row[1]] : 0.0f, g2 = n > 2 ? dz[row[2]] : 0.0f, g3 = n > 3 ? dz[row[3]] : 0.0f;
@@ -181,28 +181,79 @@ CUPELLA_SPEC_CLONES inline void conv_bwd_32(
 }
 
 // Hidden layer and outputs of all bonds of a peptide. Every sum runs over the inputs in their order.
+// 6x64 register-tiled bond MLP forward pass (0.0-ULP bit-for-byte identical for all n: exact i=0..kBondIn-1 & j=0..kBondHid-1 accumulation order).
 CUPELLA_SPEC_CLONES inline void bonds_fwd(const float* __restrict u, const float* __restrict Wh, const float* __restrict bh, const float* __restrict Wo, const float* __restrict bo,
                                           int n, float* __restrict hidden, float* __restrict out) noexcept {
-    for (int b = 0; b < n; ++b) {
-        for (int j = 0; j < kBondHid; ++j) hidden[b * kBondHid + j] = bh[j];
-        for (int s = 0; s < kSlots; ++s) out[b * kSlots + s] = bo[s];
-    }
-    for (int i = 0; i < kBondIn; ++i) {
-        const float* wi = Wh + i * kBondHid;
-        for (int b = 0; b < n; ++b) {
-            const float ui = u[b * kBondIn + i];
-            float* h = hidden + b * kBondHid;
-            for (int j = 0; j < kBondHid; ++j) h[j] += ui * wi[j];
+    static_assert(kBondHid == 64, "bonds_fwd register tile expects kBondHid == 64");
+    int b = 0;
+    for (; b + 6 <= n; b += 6) {
+        alignas(64) float r0[64], r1[64], r2[64], r3[64], r4[64], r5[64];
+        std::memcpy(r0, bh, 64 * sizeof(float)); std::memcpy(r1, bh, 64 * sizeof(float));
+        std::memcpy(r2, bh, 64 * sizeof(float)); std::memcpy(r3, bh, 64 * sizeof(float));
+        std::memcpy(r4, bh, 64 * sizeof(float)); std::memcpy(r5, bh, 64 * sizeof(float));
+        const float* __restrict u0 = u + b * kBondIn;
+        const float* __restrict u1 = u0 + kBondIn, * __restrict u2 = u1 + kBondIn;
+        const float* __restrict u3 = u2 + kBondIn, * __restrict u4 = u3 + kBondIn, * __restrict u5 = u4 + kBondIn;
+        for (int i = 0; i < kBondIn; ++i) {
+            const float a0 = u0[i], a1 = u1[i], a2 = u2[i], a3 = u3[i], a4 = u4[i], a5 = u5[i];
+            const float* __restrict wi = Wh + i * kBondHid;
+            for (int j = 0; j < 64; ++j) {
+                const float wv = wi[j];
+                r0[j] += a0 * wv; r1[j] += a1 * wv; r2[j] += a2 * wv;
+                r3[j] += a3 * wv; r4[j] += a4 * wv; r5[j] += a5 * wv;
+            }
         }
-    }
-    for (int k = 0; k < n * kBondHid; ++k) hidden[k] = hidden[k] < 0.0f ? 0.0f : hidden[k];
-    for (int j = 0; j < kBondHid; ++j) {
-        const float* wj = Wo + j * kSlots;
-        for (int b = 0; b < n; ++b) {
-            const float hj = hidden[b * kBondHid + j];
-            float* o = out + b * kSlots;
-            for (int s = 0; s < kSlots; ++s) o[s] += hj * wj[s];
+        for (int j = 0; j < 64; ++j) {
+            r0[j] = r0[j] < 0.0f ? 0.0f : r0[j]; r1[j] = r1[j] < 0.0f ? 0.0f : r1[j];
+            r2[j] = r2[j] < 0.0f ? 0.0f : r2[j]; r3[j] = r3[j] < 0.0f ? 0.0f : r3[j];
+            r4[j] = r4[j] < 0.0f ? 0.0f : r4[j]; r5[j] = r5[j] < 0.0f ? 0.0f : r5[j];
         }
+        std::memcpy(hidden + (b + 0) * 64, r0, 64 * sizeof(float));
+        std::memcpy(hidden + (b + 1) * 64, r1, 64 * sizeof(float));
+        std::memcpy(hidden + (b + 2) * 64, r2, 64 * sizeof(float));
+        std::memcpy(hidden + (b + 3) * 64, r3, 64 * sizeof(float));
+        std::memcpy(hidden + (b + 4) * 64, r4, 64 * sizeof(float));
+        std::memcpy(hidden + (b + 5) * 64, r5, 64 * sizeof(float));
+
+        float o0[kSlots], o1[kSlots], o2[kSlots], o3[kSlots], o4[kSlots], o5[kSlots];
+        std::memcpy(o0, bo, kSlots * sizeof(float)); std::memcpy(o1, bo, kSlots * sizeof(float));
+        std::memcpy(o2, bo, kSlots * sizeof(float)); std::memcpy(o3, bo, kSlots * sizeof(float));
+        std::memcpy(o4, bo, kSlots * sizeof(float)); std::memcpy(o5, bo, kSlots * sizeof(float));
+        for (int j = 0; j < 64; ++j) {
+            const float h0 = r0[j], h1 = r1[j], h2 = r2[j], h3 = r3[j], h4 = r4[j], h5 = r5[j];
+            const float* __restrict wj = Wo + j * kSlots;
+            for (int s = 0; s < kSlots; ++s) {
+                const float wv = wj[s];
+                o0[s] += h0 * wv; o1[s] += h1 * wv; o2[s] += h2 * wv;
+                o3[s] += h3 * wv; o4[s] += h4 * wv; o5[s] += h5 * wv;
+            }
+        }
+        std::memcpy(out + (b + 0) * kSlots, o0, kSlots * sizeof(float));
+        std::memcpy(out + (b + 1) * kSlots, o1, kSlots * sizeof(float));
+        std::memcpy(out + (b + 2) * kSlots, o2, kSlots * sizeof(float));
+        std::memcpy(out + (b + 3) * kSlots, o3, kSlots * sizeof(float));
+        std::memcpy(out + (b + 4) * kSlots, o4, kSlots * sizeof(float));
+        std::memcpy(out + (b + 5) * kSlots, o5, kSlots * sizeof(float));
+    }
+    for (; b < n; ++b) {
+        alignas(64) float r0[64];
+        std::memcpy(r0, bh, 64 * sizeof(float));
+        const float* __restrict ub = u + b * kBondIn;
+        for (int i = 0; i < kBondIn; ++i) {
+            const float ai = ub[i];
+            const float* __restrict wi = Wh + i * kBondHid;
+            for (int j = 0; j < 64; ++j) r0[j] += ai * wi[j];
+        }
+        for (int j = 0; j < 64; ++j) r0[j] = r0[j] < 0.0f ? 0.0f : r0[j];
+        std::memcpy(hidden + b * 64, r0, 64 * sizeof(float));
+        float o0[kSlots];
+        std::memcpy(o0, bo, kSlots * sizeof(float));
+        for (int j = 0; j < 64; ++j) {
+            const float hj = r0[j];
+            const float* __restrict wj = Wo + j * kSlots;
+            for (int s = 0; s < kSlots; ++s) o0[s] += hj * wj[s];
+        }
+        std::memcpy(out + b * kSlots, o0, kSlots * sizeof(float));
     }
 }
 
@@ -291,6 +342,13 @@ struct Scratch {
             d_suff_c.resize(n * kDim);
         }
     }
+
+    inline void ensure_bonds(int total_bonds) {
+        const size_t nb = static_cast<size_t>(std::max(1, total_bonds));
+        if (bond_u.size() < nb * kBondIn) bond_u.resize(nb * kBondIn);
+        if (bond_h.size() < nb * kBondHid) bond_h.resize(nb * kBondHid);
+        if (bond_out.size() < nb * kSlots) bond_out.resize(nb * kSlots);
+    }
 };
 
 struct SpecConvModel {
@@ -368,6 +426,84 @@ struct SpecConvModel {
             g[5] = mob; g[6] = (bn - bc) * 0.5f; g[7] = ph_f;
         }
         bonds_fwd(sc.bond_u.data(), Wh, bh, Wo, bo, L - 1, sc.bond_h.data(), sc.bond_out.data());
+    }
+
+    // Batched SpecConv evaluation across `n_pep` peptides: runs per-peptide conv backbone into `sc.bond_u[bond_offs[p] * kBondIn]`
+    // and executes one unified register-tiled `bonds_fwd` across all `total_bonds` (`0.0`-ULP bit-identical to `forward_peptide`).
+    inline void forward_batch_peptides(
+        const uint8_t* const* toks, const int* Ls, const int* charges, const int* has_phosphos,
+        const float* const* basic_prefs, const int* bond_offs, int n_pep, int total_bonds, Scratch& sc
+    ) const noexcept {
+        if (n_pep <= 0 || total_bonds <= 0) return;
+        int max_L = 2;
+        for (int p = 0; p < n_pep; ++p) if (Ls[p] > max_L) max_L = Ls[p];
+        sc.ensure(max_L);
+        sc.ensure_bonds(total_bonds);
+        const float* P = params.data();
+        for (int p = 0; p < n_pep; ++p) {
+            const int L = Ls[p];
+            if (L < 2) continue;
+            const uint8_t* tok = toks[p];
+            const int charge = charges[p];
+            const int has_phospho = has_phosphos[p];
+            const float* basic_pref = basic_prefs[p];
+            const int zi = std::clamp(charge - 1, 0, kCharges - 1);
+            const float* ez = P + kLay.o_z + zi * kDim;
+            float* a0 = sc.act.data();
+            for (int t = 0; t < L; ++t) {
+                const float* et = P + kLay.o_tok + static_cast<int>(tok[t]) * kDim;
+                const float* en = P + kLay.o_pn + std::min(t, kPos - 1) * kDim;
+                const float* ec = P + kLay.o_pc + std::min(L - 1 - t, kPos - 1) * kDim;
+                float* dst = a0 + t * kDim;
+                for (int j = 0; j < kDim; ++j) dst[j] = et[j] + en[j] + ec[j] + ez[j];
+            }
+            for (int d = 0; d < kDepth; ++d) {
+                conv_fwd_32(sc.act.data() + d * L * kDim, P + kLay.o_cw[d], P + kLay.o_cb[d],
+                            sc.pre.data() + d * L * kDim, sc.act.data() + (d + 1) * L * kDim, L, kDilations[d]);
+            }
+            const float* h = sc.act.data() + kDepth * L * kDim;
+            float* pf = sc.pref.data();
+            std::fill(pf, pf + kDim, 0.0f);
+            for (int t = 0; t < L; ++t) {
+                const float* ht = h + t * kDim;
+                const float* prev = pf + t * kDim;
+                float* cur = pf + (t + 1) * kDim;
+                for (int j = 0; j < kDim; ++j) cur[j] = prev[j] + ht[j];
+            }
+            const float* pf_tot = pf + L * kDim;
+            const float basic_all = basic_pref[L];
+            const float inv_L = 1.0f / static_cast<float>(L);
+            const float len_f = (static_cast<float>(L) - 12.0f) * 0.1f;
+            const float z2 = (charge == 2) ? 1.0f : 0.0f;
+            const float z3 = (charge == 3) ? 1.0f : 0.0f;
+            const float z4 = (charge >= 4) ? 1.0f : 0.0f;
+            const float mob = (static_cast<float>(charge) - basic_all) * 0.5f;
+            const float ph_f = has_phospho ? 1.0f : 0.0f;
+            float* u_base = sc.bond_u.data() + bond_offs[p] * kBondIn;
+            for (int bond = 1; bond < L; ++bond) {
+                const int bi = bond - 1;
+                float* u = u_base + bi * kBondIn;
+                const float* hn1 = h + (bond - 1) * kDim;
+                const float* hc1 = h + bond * kDim;
+                const float* pfn = pf + bond * kDim;
+                const float inv_n = 1.0f / static_cast<float>(bond);
+                const float inv_c = 1.0f / static_cast<float>(L - bond);
+                for (int j = 0; j < kDim; ++j) {
+                    u[j] = hn1[j];
+                    u[kDim + j] = hc1[j];
+                    u[2 * kDim + j] = pfn[j] * inv_n;
+                    u[3 * kDim + j] = (pf_tot[j] - pfn[j]) * inv_c;
+                }
+                const float bn = basic_pref[bond];
+                const float bc = basic_all - bn;
+                float* g = u + 4 * kDim;
+                g[0] = static_cast<float>(bond) * inv_L;
+                g[1] = len_f; g[2] = z2; g[3] = z3; g[4] = z4;
+                g[5] = mob; g[6] = (bn - bc) * 0.5f; g[7] = ph_f;
+            }
+        }
+        bonds_fwd(sc.bond_u.data(), P + kLay.o_wh, P + kLay.o_bh, P + kLay.o_wo, P + kLay.o_bo,
+                  total_bonds, sc.bond_h.data(), sc.bond_out.data());
     }
 };
 

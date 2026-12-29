@@ -69,7 +69,7 @@ def test_score_ratio_without_prior_is_isotonic_regression() -> None:
     start = np.arange(0, score.size, 16)
     if start.size >= 2 and score.size - int(start[-1]) < 16:
         start = start[:-1]
-    rows = np.diff(np.append(start, score.size))
+    rows = np.diff(np.concatenate([start, [score.size]]))
     hits = np.add.reduceat(target[order].astype(float), start)
     fit = isotonic_regression(hits / rows, weights=rows)
     wanted = []

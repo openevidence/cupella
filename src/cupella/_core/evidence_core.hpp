@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <vector>
 
@@ -42,14 +43,24 @@ struct Rows {                           // rows `index` of two matrices side by 
     }
 };
 
+// Exact 0.0-ULP 7-comparison branchless binary search on sorted 64-edge table (`e[0] <= ... <= e[63]`).
+static inline int32_t step_of_one(float v, const float* __restrict e) noexcept {
+    if (!std::isfinite(v)) return Evidence::kMissing;
+    int32_t b = 0;
+    b += (v > e[b + 32]) ? 32 : 0;
+    b += (v > e[b + 16]) ? 16 : 0;
+    b += (v > e[b + 8])  ? 8  : 0;
+    b += (v > e[b + 4])  ? 4  : 0;
+    b += (v > e[b + 2])  ? 2  : 0;
+    b += (v > e[b + 1])  ? 1  : 0;
+    b += (v > e[b])      ? 1  : 0;
+    return b;
+}
+
 // Step of every value of a row: the number of edges below it.
-CUPELLA_IRLS_CLONES inline void steps_of(const float* __restrict x, const float* __restrict edge, size_t columns, int32_t* __restrict step) noexcept {
+inline void steps_of(const float* __restrict x, const float* __restrict edge, size_t columns, int32_t* __restrict step) noexcept {
     for (size_t c = 0; c < columns; ++c) {
-        const float v = x[c];
-        const float* const e = edge + c * Evidence::kSteps;
-        int32_t below = 0;
-        for (int j = 0; j < Evidence::kSteps; ++j) below += v > e[j] ? 1 : 0;
-        step[c] = std::isfinite(v) ? below : Evidence::kMissing;
+        step[c] = step_of_one(x[c], edge + c * Evidence::kSteps);
     }
 }
 
@@ -167,47 +178,45 @@ CUPELLA_IRLS_CLONES inline void tile_curvature(const float* __restrict z, size_t
     for (size_t r = 0; r < rows; ++r) H[columns * P + columns] += w[r];
 }
 
-// Labels, and the steps of every row, for the regression on the tables.
+// Labels, and the pre-looked-up active table values of every row (`n x columns`), for the regression on the tables.
 struct Labelled {
-    const uint8_t* step;                // n x stride
-    size_t stride;
+    const float* z_all;                 // n x columns contiguous float32
     const float* right;
     int64_t n;
-    const size_t* active;               // columns with a table that varies
     size_t columns;
-    const float* table;                 // kSteps + 1 for every active column
 };
 
 // Log loss of the labels at `weight` (the last entry is the intercept), its gradient, and the curvature if H is given. The sums
 // run over fixed blocks, so they do not depend on the number of threads.
-inline double log_loss(const Labelled& x, const std::vector<double>& weight, std::vector<double>& g, std::vector<double>* H, [[maybe_unused]] int n_threads) {
+inline double log_loss(const Labelled& x, const std::vector<double>& weight, std::vector<double>& g, std::vector<double>* H,
+                       std::vector<double>& part, std::vector<float>& curved, [[maybe_unused]] int n_threads) {
     constexpr int kBlocks = 64;
-    const size_t A = x.columns, P = A + 1, W = static_cast<size_t>(Evidence::kSteps) + 1;
+    const size_t A = x.columns, P = A + 1;
     std::vector<float> w(A);
     for (size_t a = 0; a < A; ++a) w[a] = static_cast<float>(weight[a]);
-    std::vector<double> part(static_cast<size_t>(kBlocks) * (P + 1), 0.0);
-    std::vector<float> curved(H != nullptr ? static_cast<size_t>(kBlocks) * P * P : 0, 0.0f);
+    part.resize(static_cast<size_t>(kBlocks) * (P + 1));
+    if (H != nullptr && curved.size() < static_cast<size_t>(kBlocks) * P * P) {
+        curved.resize(static_cast<size_t>(kBlocks) * P * P);
+    }
 #ifdef _OPENMP
     #pragma omp parallel num_threads(std::max(1, n_threads))
 #endif
     {
-        std::vector<float> z(kTile * A), lit(kTile * A);
+        std::vector<float> lit(H != nullptr ? kTile * A : 0);
 #ifdef _OPENMP
-        #pragma omp for schedule(dynamic, 1)
+        #pragma omp for schedule(static)
 #endif
         for (int b = 0; b < kBlocks; ++b) {
             double* const mine = part.data() + static_cast<size_t>(b) * (P + 1);
+            std::fill_n(mine, P + 1, 0.0);
+            if (H != nullptr) std::fill_n(curved.data() + static_cast<size_t>(b) * P * P, P * P, 0.0f);
             const int64_t last = x.n * (b + 1) / kBlocks;
             for (int64_t first = x.n * b / kBlocks; first < last; first += static_cast<int64_t>(kTile)) {
                 const size_t rows = std::min(kTile, static_cast<size_t>(last - first));
-                for (size_t r = 0; r < rows; ++r) {
-                    const uint8_t* const at = x.step + (static_cast<size_t>(first) + r) * x.stride;
-                    float* const out = z.data() + r * A;
-                    for (size_t a = 0; a < A; ++a) out[a] = x.table[a * W + at[x.active[a]]];
-                }
+                const float* const z_ptr = x.z_all + static_cast<size_t>(first) * A;
                 std::array<float, kTile> score{}, heavy{};
                 std::array<double, kTile> error{};
-                tile_scores(z.data(), rows, A, w.data(), score.data());
+                tile_scores(z_ptr, rows, A, w.data(), score.data());
                 size_t n_heavy = 0;
                 for (size_t r = 0; r < rows; ++r) {
                     const double s = static_cast<double>(score[r]) + weight[A], y = x.right[static_cast<size_t>(first) + r] > 0.5f ? 1.0 : 0.0;
@@ -216,10 +225,10 @@ inline double log_loss(const Labelled& x, const std::vector<double>& weight, std
                     error[r] = p - y;
                     if (H != nullptr && c > 1e-5) {
                         heavy[n_heavy] = static_cast<float>(c);
-                        std::copy_n(z.data() + r * A, A, lit.data() + n_heavy++ * A);
+                        std::copy_n(z_ptr + r * A, A, lit.data() + n_heavy++ * A);
                     }
                 }
-                tile_gradient(z.data(), rows, A, error.data(), mine);
+                tile_gradient(z_ptr, rows, A, error.data(), mine);
                 if (n_heavy > 0) tile_curvature(lit.data(), n_heavy, A, heavy.data(), curved.data() + static_cast<size_t>(b) * P * P);
             }
         }
@@ -255,21 +264,22 @@ inline std::vector<double> factor(const std::vector<double>& H, size_t P, double
 // when it has become a bad guide.
 inline void weigh_tables(const Labelled& x, std::vector<double>& weight, double& penalty, int n_threads) {
     const size_t A = x.columns, P = A + 1;
-    std::vector<double> g, H, L, next, g_next, step(P);
+    std::vector<double> g, H, L, next, g_next, step(P), part_buf;
+    std::vector<float> curved_buf;
     double loss = 0.0, before = std::numeric_limits<double>::infinity();
     bool fresh = false;
     const auto squares = [&](const std::vector<double>& v) { double s = 0.0; for (size_t a = 0; a < A; ++a) s += v[a] * v[a]; return s; };
     for (int round = 0; round < 200; ++round) {
         if (L.empty()) {
-            loss = log_loss(x, weight, g, &H, n_threads);
+            loss = log_loss(x, weight, g, &H, part_buf, curved_buf, n_threads);
             L = factor(H, P, penalty);
             const double size = squares(weight);
             for (int k = 0; size > 0.0 && k < 50; ++k) {
-                double trace = 0.0;                          // of the inverse: squares of the inverse factor
+                double trace = 0.0;
                 std::vector<double> col(P);
                 for (size_t j = 0; j < A; ++j)
                     for (size_t i = j; i < P; ++i) {
-                        double v = i == j ? 1.0 : 0.0;
+                        double v = (i == j) ? 1.0 : 0.0;
                         for (size_t q = j; q < i; ++q) v -= L[i * P + q] * col[q];
                         col[i] = v / L[i * P + i];
                         trace += col[i] * col[i];
@@ -305,7 +315,7 @@ inline void weigh_tables(const Labelled& x, std::vector<double>& weight, double&
         for (double share = 1.0; share > 1e-3; share *= 0.5) {
             next = weight;
             for (size_t i = 0; i < P; ++i) next[i] += share * step[i];
-            const double there = log_loss(x, next, g_next, nullptr, n_threads);
+            const double there = log_loss(x, next, g_next, nullptr, part_buf, curved_buf, n_threads);
             if (there + 0.5 * penalty * squares(next) > here - 1e-4 * share * promise) continue;
             loss = there; weight.swap(next); g.swap(g_next);
             moved = true;
@@ -331,80 +341,102 @@ inline Evidence fit_evidence(const float* base, int64_t n_base, const float* mor
     if (good.empty() || bad.empty()) throw std::invalid_argument("fit_evidence: rows of both kinds are needed");
     e.start = std::log(n1 / n0);
     [[maybe_unused]] const int nt = std::max(1, n_threads);
-    const size_t C = static_cast<size_t>(n_columns);
+    const size_t C = static_cast<size_t>(n_columns), un = static_cast<size_t>(n);
     std::vector<float> edge(C * S);
-    const std::unique_ptr<uint8_t[]> step(new uint8_t[static_cast<size_t>(n) * C]);        // written by the threads, not zeroed by one
-    constexpr int32_t kTogether = 16;           // columns that are collected together: neighbours share a cache line
+    std::vector<float> col_vec(C * un);
+    std::vector<uint8_t> step_vec(C * un);
+    float* const col_data = col_vec.data();
+    uint8_t* const step_col = step_vec.data();
+    constexpr int64_t kTileT = 64;
 #ifdef _OPENMP
-    #pragma omp parallel for num_threads(nt) schedule(dynamic, 1)
+    #pragma omp parallel for num_threads(nt) schedule(static)
 #endif
-    for (int32_t first = 0; first < n_columns; first += kTogether) {
-        const int32_t last = std::min(n_columns, first + kTogether);
-        std::array<std::vector<float>, kTogether> a, b;
-        const auto collect = [&](const std::vector<int64_t>& rows, std::array<std::vector<float>, kTogether>& to) {
-            for (size_t k = 0; k < rows.size(); ++k)
-                for (int32_t c = first; c < last; ++c) { const float v = x.at(rows[k], column[c]); if (std::isfinite(v)) to[static_cast<size_t>(c - first)].push_back(v); }
-        };
-        collect(good, a);
-        collect(bad, b);
-        for (int32_t c = first; c < last; ++c) place_edges(a[static_cast<size_t>(c - first)], b[static_cast<size_t>(c - first)], edge.data() + static_cast<size_t>(c) * S);
+    for (int64_t k0 = 0; k0 < n; k0 += kTileT) {
+        const int64_t k1 = std::min<int64_t>(n, k0 + kTileT);
+        for (int64_t k = k0; k < k1; ++k) {
+            const int64_t r = x.index[k];
+            const float* __restrict xb = (x.n_base > 0) ? (x.base + r * x.n_base) : nullptr;
+            const float* __restrict xm = (x.n_more > 0) ? (x.more + r * x.n_more) : nullptr;
+            for (size_t c = 0; c < C; ++c) {
+                const int32_t rc = column[c];
+                col_data[c * un + static_cast<size_t>(k)] = (rc < x.n_base) ? xb[rc] : xm[rc - x.n_base];
+            }
+        }
     }
-    // Steps of all rows, and how many right and chance rows fall into each.
     std::vector<int64_t> count(C * W * 2, 0);
 #ifdef _OPENMP
     #pragma omp parallel num_threads(nt)
 #endif
     {
-        std::vector<int64_t> mine(C * W * 2, 0);
-        std::vector<float> values(C);
-        std::vector<int32_t> at(C);
+        std::vector<float> a_v, b_v;
+        a_v.reserve(good.size());
+        b_v.reserve(bad.size());
 #ifdef _OPENMP
-        #pragma omp for schedule(static)
+        #pragma omp for schedule(dynamic, 1)
 #endif
-        for (int64_t k = 0; k < n; ++k) {
-            const size_t kind = right[k] > 0.5f ? 1 : 0;
-            for (size_t c = 0; c < C; ++c) values[c] = x.at(k, column[c]);
-            steps_of(values.data(), edge.data(), C, at.data());
-            uint8_t* const row = step.get() + static_cast<size_t>(k) * C;
-            for (size_t c = 0; c < C; ++c) {
-                row[c] = static_cast<uint8_t>(at[c]);
-                ++mine[(c * W + static_cast<size_t>(at[c])) * 2 + kind];
+        for (int32_t ci = 0; ci < n_columns; ++ci) {
+            const size_t c = static_cast<size_t>(ci);
+            const float* __restrict src = col_data + c * un;
+            a_v.clear();
+            b_v.clear();
+            for (int64_t k = 0; k < n; ++k) {
+                const float v = src[static_cast<size_t>(k)];
+                if (std::isfinite(v)) (right[k] > 0.5f ? a_v : b_v).push_back(v);
+            }
+            float* const ec = edge.data() + c * S;
+            place_edges(a_v, b_v, ec);
+            uint8_t* __restrict dst = step_col + c * un;
+            int64_t* __restrict cnt_c = count.data() + c * W * 2;
+            for (int64_t k = 0; k < n; ++k) {
+                const int32_t st = step_of_one(src[static_cast<size_t>(k)], ec);
+                dst[static_cast<size_t>(k)] = static_cast<uint8_t>(st);
+                ++cnt_c[static_cast<size_t>(st) * 2 + (right[k] > 0.5f ? 1U : 0U)];
             }
         }
-#ifdef _OPENMP
-        #pragma omp critical
-#endif
-        for (size_t q = 0; q < count.size(); ++q) count[q] += mine[q];
     }
-    // What every step adds, standardized over the rows.
+    // What every step adds, standardized over the rows (each column's random-walk EM is independent -> parallel over C; 1t == Nt 0.0-ULP).
     const double p1 = n1 / (n1 + n0), p0 = n0 / (n1 + n0);
     std::vector<double> table(C * W, 0.0);
-    std::vector<size_t> active;
-    Walk walk;
-    for (size_t c = 0; c < C; ++c) {
-        const auto rows = [&](size_t s, size_t kind) { return static_cast<double>(count[(c * W + s) * 2 + kind]); };
+    std::vector<uint8_t> col_active(C, 0);
+#ifdef _OPENMP
+    #pragma omp parallel num_threads(nt)
+#endif
+    {
+        Walk walk;
         std::vector<double> ones, all;
         std::vector<size_t> at;
-        for (size_t s = 0; s < S; ++s) if (rows(s, 0) + rows(s, 1) > 0.0) { ones.push_back(rows(s, 1)); all.push_back(ones.back() + rows(s, 0)); at.push_back(s); }
-        double* const t = table.data() + c * W;
-        if (!at.empty()) {
-            walk.fit(ones, all, e.start);
-            for (size_t s = 0, k = 0; s < S; ++s) {         // a step without rows takes the value of the one below it, or of the first
-                while (k + 1 < at.size() && at[k + 1] <= s) ++k;
-                t[s] = walk.r[k];
+        ones.reserve(S); all.reserve(S); at.reserve(S);
+#ifdef _OPENMP
+        #pragma omp for schedule(dynamic, 1)
+#endif
+        for (int32_t ci = 0; ci < n_columns; ++ci) {
+            const size_t c = static_cast<size_t>(ci);
+            const auto rows = [&](size_t s, size_t kind) { return static_cast<double>(count[(c * W + s) * 2 + kind]); };
+            ones.clear(); all.clear(); at.clear();
+            for (size_t s = 0; s < S; ++s) if (rows(s, 0) + rows(s, 1) > 0.0) { ones.push_back(rows(s, 1)); all.push_back(ones.back() + rows(s, 0)); at.push_back(s); }
+            double* const t = table.data() + c * W;
+            if (!at.empty()) {
+                walk.fit(ones, all, e.start);
+                for (size_t s = 0, k = 0; s < S; ++s) {         // a step without rows takes the value of the one below it, or of the first
+                    while (k + 1 < at.size() && at[k + 1] <= s) ++k;
+                    t[s] = walk.r[k];
+                }
             }
+            t[S] = std::log((rows(S, 1) + p1) / (rows(S, 0) + p0)) - e.start;      // missing values, with one more row of unknown kind
+            double mean = 0.0;
+            for (size_t s = 0; s < W; ++s) mean += (rows(s, 0) + rows(s, 1)) * t[s];
+            mean /= n1 + n0;
+            double var = 0.0;
+            for (size_t s = 0; s < W; ++s) { const double d = t[s] - mean; var += (rows(s, 0) + rows(s, 1)) * d * d; }
+            const double sd = std::sqrt(std::max(0.0, var / (n1 + n0)));
+            if (!(sd > 1e-6)) continue;
+            for (size_t s = 0; s < W; ++s) t[s] = (t[s] - mean) / sd;
+            col_active[c] = 1;
         }
-        t[S] = std::log((rows(S, 1) + p1) / (rows(S, 0) + p0)) - e.start;      // missing values, with one more row of unknown kind
-        double mean = 0.0;
-        for (size_t s = 0; s < W; ++s) mean += (rows(s, 0) + rows(s, 1)) * t[s];
-        mean /= n1 + n0;
-        double var = 0.0;
-        for (size_t s = 0; s < W; ++s) { const double d = t[s] - mean; var += (rows(s, 0) + rows(s, 1)) * d * d; }
-        const double sd = std::sqrt(std::max(0.0, var / (n1 + n0)));
-        if (!(sd > 1e-6)) continue;
-        for (size_t s = 0; s < W; ++s) t[s] = (t[s] - mean) / sd;
-        active.push_back(c);
     }
+    std::vector<size_t> active;
+    active.reserve(C);
+    for (size_t c = 0; c < C; ++c) if (col_active[c]) active.push_back(c);
     const size_t A = active.size();
     e.column.resize(A); e.edge.resize(A * S); e.value.resize(A * W); e.weight.assign(A, 0.0);
     e.fitted.assign(static_cast<size_t>(n), e.start);
@@ -423,7 +455,44 @@ inline Evidence fit_evidence(const float* base, int64_t n_base, const float* mor
         weight[A] = like->start;
         e.penalty = std::min(like->penalty, static_cast<double>(A));
     }
-    weigh_tables({step.get(), C, right, n, active.data(), A, values.data()}, weight, e.penalty, nt);
+    // Compute `e.lot[k]` from `(col_data, step_col)` BEFORE freeing the 57 MB `col_vec` buffer (`0.000000`-ULP exact!):
+#ifdef _OPENMP
+    #pragma omp parallel for num_threads(nt) schedule(static)
+#endif
+    for (int64_t k = 0; k < n; ++k) {
+        uint64_t mixed = 0x9E3779B97F4A7C15ULL;
+        for (size_t a = 0; a < A; ++a) {
+            const size_t ac = active[a];
+            const uint8_t s = step_col[ac * un + static_cast<size_t>(k)];
+            const float fv = col_data[ac * un + static_cast<size_t>(k)];
+            const uint32_t bits = (fv == 0.0f) ? 0u : (std::isnan(fv) ? 0x7FC00000u : std::bit_cast<uint32_t>(fv));
+            mixed = (mixed ^ static_cast<uint64_t>(bits) ^ (static_cast<uint64_t>(s) << 32)) * 0x9E3779B97F4A7C15ULL;
+        }
+        mixed ^= mixed >> 30;
+        mixed *= 0xBF58476D1CE4E5B9ULL;
+        mixed ^= mixed >> 27;
+        mixed *= 0x94D049BB133111EBULL;
+        mixed ^= mixed >> 31;
+        e.lot[static_cast<size_t>(k)] = static_cast<uint32_t>(mixed >> 32);
+    }
+    std::vector<float>().swap(col_vec);
+    std::vector<float> z_vec(un * A);
+    float* const z_all = z_vec.data();
+#ifdef _OPENMP
+    #pragma omp parallel for num_threads(nt) schedule(static)
+#endif
+    for (int64_t k0 = 0; k0 < n; k0 += kTileT) {
+        const int64_t k1 = std::min<int64_t>(n, k0 + kTileT);
+        for (size_t a = 0; a < A; ++a) {
+            const uint8_t* __restrict sc = step_col + active[a] * un;
+            const float* __restrict va = values.data() + a * W;
+            for (int64_t k = k0; k < k1; ++k) {
+                z_all[static_cast<size_t>(k) * A + a] = va[sc[static_cast<size_t>(k)]];
+            }
+        }
+    }
+    weigh_tables({z_all, right, n, A}, weight, e.penalty, nt);
+    std::vector<float>().swap(z_vec);
     e.start = weight[A];
     for (size_t a = 0; a < A; ++a) {
         e.column[a] = column[active[a]];
@@ -436,45 +505,424 @@ inline Evidence fit_evidence(const float* base, int64_t n_base, const float* mor
 #endif
     for (int64_t k = 0; k < n; ++k) {
         double z = e.start;
-        uint64_t mixed = 0x9E3779B97F4A7C15ULL;
         for (size_t a = 0; a < A; ++a) {
-            const uint8_t s = step[static_cast<size_t>(k) * C + active[a]];
+            const size_t ac = active[a];
+            const uint8_t s = step_col[ac * un + static_cast<size_t>(k)];
             z += e.value[a * W + s];
-            const float fv = x.at(k, e.column[a]);
-            const uint32_t bits = (fv == 0.0f) ? 0u : (std::isnan(fv) ? 0x7FC00000u : std::bit_cast<uint32_t>(fv));
-            mixed = (mixed ^ static_cast<uint64_t>(bits) ^ (static_cast<uint64_t>(s) << 32)) * 0x9E3779B97F4A7C15ULL;
         }
-        mixed ^= mixed >> 30;
-        mixed *= 0xBF58476D1CE4E5B9ULL;
-        mixed ^= mixed >> 27;
-        mixed *= 0x94D049BB133111EBULL;
-        mixed ^= mixed >> 31;
         e.fitted[static_cast<size_t>(k)] = z;
-        e.lot[static_cast<size_t>(k)] = static_cast<uint32_t>(mixed >> 32);
     }
     return e;
 }
 
+namespace evidence_detail {
+constexpr int kScoreTile = 64;
+
+inline void score_evidence_tile(
+    const float* __restrict ftile, const float* __restrict edge, const double* __restrict val,
+    size_t A, int m, double start, double* __restrict out
+) noexcept {
+    constexpr size_t S = Evidence::kSteps, W = S + 1;
+    double acc[kScoreTile];
+    for (int i = 0; i < m; ++i) acc[i] = start;
+    for (size_t a = 0; a < A; ++a) {
+        const float* __restrict fv = ftile + a * static_cast<size_t>(kScoreTile);
+        const float* __restrict ea = edge + a * S;
+        const double* __restrict va = val + a * W;
+        int i = 0;
+        for (; i + 4 <= m; i += 4) {
+            const float v0 = fv[i], v1 = fv[i + 1], v2 = fv[i + 2], v3 = fv[i + 3];
+            int32_t b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+            b0 += (v0 > ea[b0 + 32]) ? 32 : 0; b1 += (v1 > ea[b1 + 32]) ? 32 : 0; b2 += (v2 > ea[b2 + 32]) ? 32 : 0; b3 += (v3 > ea[b3 + 32]) ? 32 : 0;
+            b0 += (v0 > ea[b0 + 16]) ? 16 : 0; b1 += (v1 > ea[b1 + 16]) ? 16 : 0; b2 += (v2 > ea[b2 + 16]) ? 16 : 0; b3 += (v3 > ea[b3 + 16]) ? 16 : 0;
+            b0 += (v0 > ea[b0 +  8]) ?  8 : 0; b1 += (v1 > ea[b1 +  8]) ?  8 : 0; b2 += (v2 > ea[b2 +  8]) ?  8 : 0; b3 += (v3 > ea[b3 +  8]) ?  8 : 0;
+            b0 += (v0 > ea[b0 +  4]) ?  4 : 0; b1 += (v1 > ea[b1 +  4]) ?  4 : 0; b2 += (v2 > ea[b2 +  4]) ?  4 : 0; b3 += (v3 > ea[b3 +  4]) ?  4 : 0;
+            b0 += (v0 > ea[b0 +  2]) ?  2 : 0; b1 += (v1 > ea[b1 +  2]) ?  2 : 0; b2 += (v2 > ea[b2 +  2]) ?  2 : 0; b3 += (v3 > ea[b3 +  2]) ?  2 : 0;
+            b0 += (v0 > ea[b0 +  1]) ?  1 : 0; b1 += (v1 > ea[b1 +  1]) ?  1 : 0; b2 += (v2 > ea[b2 +  1]) ?  1 : 0; b3 += (v3 > ea[b3 +  1]) ?  1 : 0;
+            b0 = std::isfinite(v0) ? (b0 + ((v0 > ea[b0]) ? 1 : 0)) : Evidence::kMissing;
+            b1 = std::isfinite(v1) ? (b1 + ((v1 > ea[b1]) ? 1 : 0)) : Evidence::kMissing;
+            b2 = std::isfinite(v2) ? (b2 + ((v2 > ea[b2]) ? 1 : 0)) : Evidence::kMissing;
+            b3 = std::isfinite(v3) ? (b3 + ((v3 > ea[b3]) ? 1 : 0)) : Evidence::kMissing;
+            acc[i]     += va[static_cast<size_t>(b0)];
+            acc[i + 1] += va[static_cast<size_t>(b1)];
+            acc[i + 2] += va[static_cast<size_t>(b2)];
+            acc[i + 3] += va[static_cast<size_t>(b3)];
+        }
+        for (; i < m; ++i) {
+            const int32_t b = step_of_one(fv[i], ea);
+            acc[i] += va[static_cast<size_t>(b)];
+        }
+    }
+    for (int i = 0; i < m; ++i) out[i] = acc[i];
+}
+} // namespace evidence_detail
+
 inline std::vector<double> score_evidence(const Evidence& e, const float* base, int64_t n_base, const float* more, int64_t n_more, const int32_t* index, int64_t n, [[maybe_unused]] int n_threads) {
-    const evidence_detail::Rows x{base, more, n_base, n_more, index};
-    constexpr size_t W = static_cast<size_t>(Evidence::kSteps) + 1;
     const size_t A = e.column.size();
-    std::vector<double> out(static_cast<size_t>(n));
+    std::vector<double> out(static_cast<size_t>(std::max<int64_t>(0, n)), e.start);
+    if (n <= 0 || A == 0) return out;
+    constexpr int kT = evidence_detail::kScoreTile;
+    const int64_t n_tiles = (n + kT - 1) / kT;
+    const int32_t* __restrict cols = e.column.data();
 #ifdef _OPENMP
-    #pragma omp parallel num_threads(std::max(1, n_threads))
+    #pragma omp parallel num_threads(std::max(1, n_threads)) if(n_threads > 1 && n >= 256)
 #endif
     {
-        std::vector<float> values(A);
-        std::vector<int32_t> at(A);
+        std::vector<float> ftile(A * static_cast<size_t>(kT));
 #ifdef _OPENMP
         #pragma omp for schedule(static)
 #endif
-        for (int64_t k = 0; k < n; ++k) {
-            for (size_t a = 0; a < A; ++a) values[a] = x.at(k, e.column[a]);
-            evidence_detail::steps_of(values.data(), e.edge.data(), A, at.data());
-            double z = e.start;
-            for (size_t a = 0; a < A; ++a) z += e.value[a * W + static_cast<size_t>(at[a])];
-            out[static_cast<size_t>(k)] = z;
+        for (int64_t ti = 0; ti < n_tiles; ++ti) {
+            const int64_t a0 = ti * kT;
+            const int m = static_cast<int>(std::min<int64_t>(kT, n - a0));
+            for (int i = 0; i < m; ++i) {
+                const int64_t r = index[a0 + i];
+                const float* __restrict xb = (n_base > 0) ? (base + r * n_base) : nullptr;
+                const float* __restrict xm = (n_more > 0) ? (more + r * n_more) : nullptr;
+                for (size_t a = 0; a < A; ++a) {
+                    const int32_t c = cols[a];
+                    ftile[a * static_cast<size_t>(kT) + static_cast<size_t>(i)] = (c < n_base) ? xb[c] : xm[c - n_base];
+                }
+            }
+            evidence_detail::score_evidence_tile(ftile.data(), e.edge.data(), e.value.data(), A, m, e.start, out.data() + a0);
+        }
+    }
+    return out;
+}
+
+namespace judge_simd_detail {
+
+// Exact IEEE-754 float32 threshold equivalence: for any float32 `v` and double `td`,
+// `(double(v) > td)` iff:
+//   - `td < -FLT_MAX`: always true (for finite `v`), represented by `mode = 1`
+//   - `td >= FLT_MAX`: always false (for finite `v`), skipped
+//   - otherwise: `v > tf_floor`, where `tf_floor = max { f in float32 : double(f) <= td }`.
+struct ColThreshF32 {
+    uint8_t base_rank = 0;              // count of thresholds with td < -FLT_MAX
+    std::vector<float> tf;              // thresholds in [-FLT_MAX, FLT_MAX)
+};
+
+inline ColThreshF32 pack_thresholds_f32(const std::vector<double>& tv) {
+    ColThreshF32 out;
+    constexpr double kFMax = static_cast<double>(std::numeric_limits<float>::max());
+    out.tf.reserve(tv.size());
+    for (double td : tv) {
+        if (td < -kFMax) {
+            ++out.base_rank;
+        } else if (td >= kFMax) {
+            continue;
+        } else {
+            float tf = static_cast<float>(td);
+            if (static_cast<double>(tf) > td) {
+                tf = std::nextafter(tf, -std::numeric_limits<float>::infinity());
+            }
+            out.tf.push_back(tf);
+        }
+    }
+    return out;
+}
+
+CUPELLA_HGB_CLONES inline void rank_tree_cols_simd64(
+    const float* __restrict utile, const int32_t* __restrict tr_u,
+    const float* __restrict tf_flat, const int32_t* __restrict tf_off, const uint8_t* __restrict base_rk,
+    int n_used, int m, uint8_t* __restrict rank
+) noexcept {
+    constexpr int kT = 64;
+    constexpr uint8_t kMiss = 255;
+    for (int u = 0; u < n_used; ++u) {
+        const float* __restrict fv = utile + static_cast<size_t>(tr_u[u]) * kT;
+        uint8_t* __restrict rk = rank + static_cast<size_t>(u) * kT;
+        const uint8_t br = base_rk[u];
+        for (int i = 0; i < kT; ++i) rk[i] = br;
+        const int32_t k0 = tf_off[u], k1 = tf_off[u + 1];
+        for (int32_t k = k0; k < k1; ++k) {
+            const float tk = tf_flat[k];
+            for (int i = 0; i < kT; ++i) rk[i] = static_cast<uint8_t>(rk[i] + ((fv[i] > tk) ? 1 : 0));
+        }
+        for (int i = 0; i < m; ++i) if (!std::isfinite(fv[i])) rk[i] = kMiss;
+    }
+}
+
+CUPELLA_HGB_CLONES inline void score_ev_cols_simd64(
+    const float* __restrict utile, const int32_t* __restrict ev_u,
+    const float* __restrict edge, const int32_t* __restrict n_edge, const double* __restrict val,
+    size_t A, int m, double start, double* __restrict out
+) noexcept {
+    constexpr int kT = 64;
+    constexpr size_t S = Evidence::kSteps, W = S + 1;
+    for (int i = 0; i < kT; ++i) out[i] = start;
+    alignas(64) uint8_t st[kT];
+    for (size_t a = 0; a < A; ++a) {
+        const float* __restrict fv = utile + static_cast<size_t>(ev_u[a]) * kT;
+        const float* __restrict ea = edge + a * S;
+        const double* __restrict va = val + a * W;
+        const int ne = n_edge[a];
+        std::memset(st, 0, kT);
+        for (int s = 0; s < ne; ++s) {
+            const float es = ea[s];
+            for (int i = 0; i < kT; ++i) st[i] = static_cast<uint8_t>(st[i] + ((fv[i] > es) ? 1 : 0));
+        }
+        for (int i = 0; i < m; ++i) {
+            const uint8_t b = std::isfinite(fv[i]) ? st[i] : static_cast<uint8_t>(Evidence::kMissing);
+            out[i] += va[b];
+        }
+    }
+}
+
+} // namespace judge_simd_detail
+
+// Fused single-DRAM-pass evaluator for `Judge`: scores both additive `Evidence` and `HgbModel` trees in one L1-tiled
+// row-sequential pass over `(X_base, X_dyn)` and returns `(ev + trees) - odds` (`0.000000`-ULP identical to separate calls).
+inline std::vector<double> score_judge_indexed(
+    const Evidence& e,
+    const float* X_base, int64_t d_b,
+    const float* X_dyn, int64_t d_d,
+    const int32_t* idx, int64_t n_eval,
+    const int32_t* tree_off, int64_t n_trees,
+    const int32_t* feat_idx, const double* thresh, const double* value,
+    const int32_t* left, const int32_t* right,
+    const uint8_t* is_leaf, const uint8_t* miss_left,
+    double baseline, double odds, [[maybe_unused]] int n_threads
+) {
+    const size_t A = e.column.size();
+    const int64_t d_tot = d_b + d_d;
+    if (n_eval <= 0) return {};
+    int nt = n_threads;
+#ifdef _OPENMP
+    if (nt <= 0) nt = omp_get_max_threads();
+#else
+    if (nt <= 0) nt = 1;
+#endif
+    // Check if trees qualify for the fast `HeapTree5` rank-and-heap path (`max_depth <= 5`, `<= 254` thresholds/col):
+    constexpr uint8_t kMissH = 255;
+    bool can_fused = (A > 0 && n_trees > 0 && d_tot > 0 && d_tot <= 32767 && n_eval >= 64);
+    std::vector<std::vector<double>> thresholds;
+    if (can_fused) {
+        thresholds.assign(static_cast<size_t>(d_tot), {});
+        for (int64_t t = 0; t < n_trees && can_fused; ++t) {
+            const int32_t base = tree_off[t], end = tree_off[t + 1], tlen = end - base;
+            int leaves = 0;
+            if (tlen <= 0) { can_fused = false; break; }
+            std::vector<uint8_t> reach(static_cast<size_t>(tlen), 0);
+            reach[0] = 1;
+            for (int32_t u = 0; u < tlen; ++u) {
+                if (!reach[static_cast<size_t>(u)]) { can_fused = false; break; }
+                const int32_t gi = base + u;
+                if (is_leaf[gi] != 0) {
+                    if (++leaves > 256) { can_fused = false; break; }
+                } else {
+                    if (left[gi] <= u || right[gi] <= u || left[gi] >= tlen || right[gi] >= tlen || left[gi] == right[gi]
+                        || reach[static_cast<size_t>(left[gi])] || reach[static_cast<size_t>(right[gi])] || !std::isfinite(thresh[gi])) {
+                        can_fused = false; break;
+                    }
+                    reach[static_cast<size_t>(left[gi])] = 1;
+                    reach[static_cast<size_t>(right[gi])] = 1;
+                    const int32_t f = feat_idx[gi];
+                    if (f < 0 || static_cast<int64_t>(f) >= d_tot) { can_fused = false; break; }
+                    thresholds[static_cast<size_t>(f)].push_back(thresh[gi]);
+                }
+            }
+        }
+        if (can_fused) {
+            for (auto& tv : thresholds) {
+                std::sort(tv.begin(), tv.end());
+                tv.erase(std::unique(tv.begin(), tv.end()), tv.end());
+                if (tv.size() > static_cast<size_t>(kMissH - 1)) { can_fused = false; break; }
+            }
+        }
+    }
+    std::vector<int32_t> used_cols;
+    std::vector<int16_t> col_to_u;
+    std::vector<HeapTree4> htrees4;
+    std::vector<HeapTree5> htrees5;
+    bool use_heap4 = false;
+    if (can_fused) {
+        col_to_u.assign(static_cast<size_t>(d_tot), -1);
+        for (int64_t c = 0; c < d_tot; ++c) {
+            if (!thresholds[static_cast<size_t>(c)].empty()) {
+                col_to_u[static_cast<size_t>(c)] = static_cast<int16_t>(used_cols.size());
+                used_cols.push_back(static_cast<int32_t>(c));
+            }
+        }
+        const int n_used = static_cast<int>(used_cols.size());
+        if (n_used <= 0 || n_used > 255) {
+            can_fused = false;
+        } else {
+            htrees4.resize(static_cast<size_t>(n_trees));
+            auto fill4 = [&](auto&& self, int32_t base, int32_t u, int hp_idx, int dp, HeapTree4& ht) -> bool {
+                const int32_t gi = base + u;
+                if (is_leaf[gi] != 0) {
+                    const double lv = value[gi];
+                    int lo = hp_idx, hi_i = hp_idx;
+                    for (int d_i = dp; d_i < 4; ++d_i) {
+                        for (int q = lo; q <= hi_i; ++q) { ht.col[q] = 0; ht.cut[q] = 255; ht.hi[q] = 0; }
+                        lo = 2 * lo + 1; hi_i = 2 * hi_i + 2;
+                    }
+                    for (int q = lo; q <= hi_i; ++q) ht.leaf[q - 15] = lv;
+                    return true;
+                }
+                if (dp >= 4) return false;
+                const int32_t f = feat_idx[gi];
+                const auto& tv = thresholds[static_cast<size_t>(f)];
+                ht.col[hp_idx] = static_cast<uint8_t>(col_to_u[static_cast<size_t>(f)]);
+                ht.cut[hp_idx] = static_cast<uint8_t>(std::lower_bound(tv.begin(), tv.end(), thresh[gi]) - tv.begin());
+                ht.hi[hp_idx] = (miss_left[gi] != 0) ? static_cast<uint8_t>(kMissH - 1) : kMissH;
+                return self(self, base, left[gi], 2 * hp_idx + 1, dp + 1, ht)
+                    && self(self, base, right[gi], 2 * hp_idx + 2, dp + 1, ht);
+            };
+            use_heap4 = true;
+            for (int64_t t = 0; t < n_trees; ++t) {
+                if (!fill4(fill4, tree_off[t], 0, 0, 0, htrees4[static_cast<size_t>(t)])) { use_heap4 = false; break; }
+            }
+            if (!use_heap4) {
+                htrees4.clear();
+                htrees5.resize(static_cast<size_t>(n_trees));
+                auto fill5 = [&](auto&& self, int32_t base, int32_t u, int hp_idx, int dp, HeapTree5& ht) -> bool {
+                    const int32_t gi = base + u;
+                    if (is_leaf[gi] != 0) {
+                        const double lv = value[gi];
+                        int lo = hp_idx, hi_i = hp_idx;
+                        for (int d_i = dp; d_i < 5; ++d_i) {
+                            for (int q = lo; q <= hi_i; ++q) { ht.col[q] = 0; ht.cut[q] = 255; ht.hi[q] = 0; }
+                            lo = 2 * lo + 1; hi_i = 2 * hi_i + 2;
+                        }
+                        for (int q = lo; q <= hi_i; ++q) ht.leaf[q - 31] = lv;
+                        return true;
+                    }
+                    if (dp >= 5) return false;
+                    const int32_t f = feat_idx[gi];
+                    const auto& tv = thresholds[static_cast<size_t>(f)];
+                    ht.col[hp_idx] = static_cast<uint8_t>(col_to_u[static_cast<size_t>(f)]);
+                    ht.cut[hp_idx] = static_cast<uint8_t>(std::lower_bound(tv.begin(), tv.end(), thresh[gi]) - tv.begin());
+                    ht.hi[hp_idx] = (miss_left[gi] != 0) ? static_cast<uint8_t>(kMissH - 1) : kMissH;
+                    return self(self, base, left[gi], 2 * hp_idx + 1, dp + 1, ht)
+                        && self(self, base, right[gi], 2 * hp_idx + 2, dp + 1, ht);
+                };
+                for (int64_t t = 0; t < n_trees; ++t) {
+                    if (!fill5(fill5, tree_off[t], 0, 0, 0, htrees5[static_cast<size_t>(t)])) { can_fused = false; break; }
+                }
+            }
+        }
+    }
+    if (!can_fused) {
+        std::vector<double> ev = score_evidence(e, X_base, d_b, X_dyn, d_d, idx, n_eval, nt);
+        std::vector<double> tr = score_hgb_trees_indexed(
+            X_base, d_b, X_dyn, d_d, idx, n_eval, tree_off, n_trees,
+            feat_idx, thresh, value, left, right, is_leaf, miss_left, baseline, nt
+        );
+        for (int64_t i = 0; i < n_eval; ++i) ev[static_cast<size_t>(i)] = (ev[static_cast<size_t>(i)] + tr[static_cast<size_t>(i)]) - odds;
+        return ev;
+    }
+
+    const int n_used = static_cast<int>(used_cols.size());
+    // Map union of columns needed by Evidence (`e.column`) and Trees (`used_cols`) so each row is read ONCE from DRAM!
+    std::vector<int32_t> union_cols;
+    std::vector<int32_t> col_to_union(static_cast<size_t>(d_tot), -1);
+    for (size_t a = 0; a < A; ++a) {
+        const int32_t c = e.column[a];
+        if (col_to_union[static_cast<size_t>(c)] < 0) {
+            col_to_union[static_cast<size_t>(c)] = static_cast<int32_t>(union_cols.size());
+            union_cols.push_back(c);
+        }
+    }
+    for (int u = 0; u < n_used; ++u) {
+        const int32_t c = used_cols[static_cast<size_t>(u)];
+        if (col_to_union[static_cast<size_t>(c)] < 0) {
+            col_to_union[static_cast<size_t>(c)] = static_cast<int32_t>(union_cols.size());
+            union_cols.push_back(c);
+        }
+    }
+    const size_t U = union_cols.size();
+    std::vector<int32_t> ev_u(A), tr_u(static_cast<size_t>(n_used));
+    for (size_t a = 0; a < A; ++a) ev_u[a] = col_to_union[static_cast<size_t>(e.column[a])];
+    for (int u = 0; u < n_used; ++u) tr_u[static_cast<size_t>(u)] = col_to_union[static_cast<size_t>(used_cols[static_cast<size_t>(u)])];
+
+    std::vector<float> tf_flat;
+    std::vector<int32_t> tf_off(static_cast<size_t>(n_used) + 1, 0);
+    std::vector<uint8_t> base_rk(static_cast<size_t>(n_used), 0);
+    for (int u = 0; u < n_used; ++u) {
+        auto pk = judge_simd_detail::pack_thresholds_f32(thresholds[static_cast<size_t>(used_cols[static_cast<size_t>(u)])]);
+        base_rk[static_cast<size_t>(u)] = pk.base_rank;
+        tf_flat.insert(tf_flat.end(), pk.tf.begin(), pk.tf.end());
+        tf_off[static_cast<size_t>(u) + 1] = static_cast<int32_t>(tf_flat.size());
+    }
+    std::vector<int32_t> ev_n_edge(A, 0);
+    for (size_t a = 0; a < A; ++a) {
+        const float* ea = e.edge.data() + a * Evidence::kSteps;
+        int ne = Evidence::kSteps;
+        while (ne > 0 && std::isinf(ea[ne - 1]) && ea[ne - 1] > 0.0f) --ne;
+        ev_n_edge[a] = ne;
+    }
+
+
+    std::vector<double> out(static_cast<size_t>(n_eval));
+    constexpr int kT = kHeapRows; // 64 == kScoreTile!
+    static_assert(kHeapRows == evidence_detail::kScoreTile);
+    const int64_t n_tiles = (n_eval + kT - 1) / kT;
+#ifdef _OPENMP
+    #pragma omp parallel num_threads(nt) if(nt > 1 && n_eval >= 4096)
+#endif
+    {
+        std::vector<float> utile(U * static_cast<size_t>(kT));
+        std::vector<uint8_t> rank(static_cast<size_t>(n_used) * static_cast<size_t>(kT));
+        std::array<double, kT> ev_sum, tr_sum;
+#ifdef _OPENMP
+        #pragma omp for schedule(static)
+#endif
+        for (int64_t ti = 0; ti < n_tiles; ++ti) {
+            const int64_t a0 = ti * kT;
+            const int m = static_cast<int>(std::min<int64_t>(kT, n_eval - a0));
+            // 8-row micro-tiled gather from X_base/X_dyn into utile (eliminates 64-stride L1 store-buffer stalls & zero memcpy!)
+            int i0 = 0;
+            for (; i0 + 8 <= m; i0 += 8) {
+                if (a0 + i0 + 16 < n_eval && d_b > 0) {
+                    for (int pf = 0; pf < 8; ++pf) __builtin_prefetch(X_base + static_cast<int64_t>(idx[a0 + i0 + 8 + pf]) * d_b, 0, 1);
+                }
+                const float* xb_p[8];
+                const float* xd_p[8];
+                for (int rj = 0; rj < 8; ++rj) {
+                    const int64_t r = idx[a0 + i0 + rj];
+                    xb_p[rj] = (d_b > 0) ? (X_base + r * d_b) : nullptr;
+                    xd_p[rj] = (d_d > 0) ? (X_dyn + r * d_d) : nullptr;
+                }
+                for (size_t u = 0; u < U; ++u) {
+                    const int32_t c = union_cols[u];
+                    float* __restrict dst = utile.data() + u * static_cast<size_t>(kT) + static_cast<size_t>(i0);
+                    if (c < d_b) {
+                        for (int rj = 0; rj < 8; ++rj) dst[rj] = xb_p[rj][c];
+                    } else {
+                        const int64_t cd = c - d_b;
+                        for (int rj = 0; rj < 8; ++rj) dst[rj] = xd_p[rj][cd];
+                    }
+                }
+            }
+            for (; i0 < m; ++i0) {
+                const int64_t r = idx[a0 + i0];
+                const float* __restrict xb = (d_b > 0) ? (X_base + r * d_b) : nullptr;
+                const float* __restrict xd = (d_d > 0) ? (X_dyn + r * d_d) : nullptr;
+                for (size_t u = 0; u < U; ++u) {
+                    const int32_t c = union_cols[u];
+                    utile[u * static_cast<size_t>(kT) + static_cast<size_t>(i0)] = (c < d_b) ? xb[c] : xd[c - d_b];
+                }
+            }
+            if (m < kT) {
+                for (size_t u = 0; u < U; ++u) {
+                    float* __restrict dst = utile.data() + u * static_cast<size_t>(kT);
+                    for (int i = m; i < kT; ++i) dst[i] = 0.0f;
+                }
+            }
+            judge_simd_detail::score_ev_cols_simd64(
+                utile.data(), ev_u.data(), e.edge.data(), ev_n_edge.data(), e.value.data(), A, m, e.start, ev_sum.data()
+            );
+            judge_simd_detail::rank_tree_cols_simd64(
+                utile.data(), tr_u.data(), tf_flat.data(), tf_off.data(), base_rk.data(), n_used, m, rank.data()
+            );
+            tr_sum.fill(baseline);
+            if (use_heap4) add_heap_trees4(htrees4.data(), n_trees, rank.data(), tr_sum.data());
+            else add_heap_trees(htrees5.data(), n_trees, rank.data(), tr_sum.data());
+            for (int i = 0; i < m; ++i) {
+                out[static_cast<size_t>(a0 + i)] = (ev_sum[static_cast<size_t>(i)] + tr_sum[static_cast<size_t>(i)]) - odds;
+            }
         }
     }
     return out;
@@ -514,16 +962,16 @@ struct PromiseGate final : CandidateGate {
         : p(promise), per_ms2_tolerance(1.0 / std::max(1.0, ms2_tol_ppm)), per_ms1_scatter(1.0 / std::max(1.0, ms1_sig_ppm)) {}
     bool promising(const DiaPeakHit& h, int look, double& z) const noexcept override {
         constexpr size_t W = static_cast<size_t>(Evidence::kSteps) + 1, C = static_cast<size_t>(kDiaPackedNFeatCore);
-        std::array<float, C> all, values;
-        std::array<int32_t, C> at;
+        std::array<float, C> all;
         candidate_columns(h, per_ms2_tolerance, per_ms1_scatter, all.data());
         const Promise::Judge& j = p.judge[p.judge_of[static_cast<size_t>(h.prec_idx)]];
         const Evidence& e = j.look[static_cast<size_t>(look)];
         const size_t A = e.column.size();
-        for (size_t a = 0; a < A; ++a) values[a] = all[static_cast<size_t>(e.column[a])];
-        evidence_detail::steps_of(values.data(), e.edge.data(), A, at.data());
         if (look == 0) z = j.start;
-        for (size_t a = 0; a < A; ++a) z += e.value[a * W + static_cast<size_t>(at[a])];
+        for (size_t a = 0; a < A; ++a) {
+            const int32_t st = evidence_detail::step_of_one(all[static_cast<size_t>(e.column[a])], e.edge.data() + a * Evidence::kSteps);
+            z += e.value[a * W + static_cast<size_t>(st)];
+        }
         return z >= j.least[static_cast<size_t>(look)];
     }
 };

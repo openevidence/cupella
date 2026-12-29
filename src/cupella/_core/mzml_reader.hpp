@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -88,28 +89,15 @@ struct SurveyScans {
 // Canonicalize spectrum order strictly by physical content (RT, ms_level, isolation window,
 // precursor m/z & charge, peak count, and exact peak-content hash; independent of file position
 // and scan_num). Fast-path checks order in O(N) with zero copies on already-canonical runs.
-inline void canonicalize_run_order(SpectraRun& run) {
+template <class Hash>
+inline std::vector<int64_t> canonical_spectra(SpectraRun& run, Hash peak_hash) {
     const int64_t n = run.n_spectra;
-    if (n <= 1) return;
+    if (n <= 1) return {};
     auto dbl_ord = [](double v) noexcept -> double {
         return std::isnan(v) ? std::numeric_limits<double>::infinity() : v;
     };
     auto flt_ord = [](float v) noexcept -> float {
         return std::isnan(v) ? std::numeric_limits<float>::infinity() : v;
-    };
-    auto peak_hash = [&](int64_t i) noexcept -> uint64_t {
-        uint64_t h = 14695981039346656037ULL;
-        const int64_t lo = run.offsets[static_cast<size_t>(i)];
-        const int64_t hi = run.offsets[static_cast<size_t>(i + 1)];
-        for (int64_t k = lo; k < hi; ++k) {
-            uint64_t mb = 0;
-            std::memcpy(&mb, &run.mz[static_cast<size_t>(k)], sizeof(uint64_t));
-            uint32_t ib = 0;
-            std::memcpy(&ib, &run.intensity[static_cast<size_t>(k)], sizeof(uint32_t));
-            h ^= mb; h *= 1099511628211ULL;
-            h ^= static_cast<uint64_t>(ib); h *= 1099511628211ULL;
-        }
-        return h;
     };
     auto hdr_cmp = [&](int64_t a, int64_t b) noexcept -> int {
         const size_t ua = static_cast<size_t>(a), ub = static_cast<size_t>(b);
@@ -141,7 +129,7 @@ inline void canonicalize_run_order(SpectraRun& run) {
         if (c > 0) { sorted = false; break; }
         if (c == 0 && peak_hash(i) > peak_hash(i + 1)) { sorted = false; break; }
     }
-    if (sorted) return;
+    if (sorted) return {};
 
     std::vector<uint64_t> ph(static_cast<size_t>(n), 0ULL);
     std::vector<int64_t> perm(static_cast<size_t>(n));
@@ -184,7 +172,7 @@ inline void canonicalize_run_order(SpectraRun& run) {
         const int64_t lo = run.offsets[ui];
         const int64_t len = run.offsets[ui + 1] - lo;
         out.offsets[uo] = pos;
-        if (len > 0) {
+        if (len > 0 && !run.mz.empty()) {
             std::memcpy(out.mz.data() + pos, run.mz.data() + lo, static_cast<size_t>(len) * sizeof(double));
             std::memcpy(out.intensity.data() + pos, run.intensity.data() + lo, static_cast<size_t>(len) * sizeof(float));
             if (!run.mobility.empty()) std::memcpy(out.mobility.data() + pos, run.mobility.data() + lo, static_cast<size_t>(len) * sizeof(float));
@@ -207,6 +195,25 @@ inline void canonicalize_run_order(SpectraRun& run) {
     }
     out.offsets[static_cast<size_t>(n)] = pos;
     run = std::move(out);
+    return perm;
+}
+
+inline void canonicalize_run_order(SpectraRun& run) {
+    auto peak_hash = [&](int64_t i) noexcept -> uint64_t {
+        uint64_t h = 14695981039346656037ULL;
+        const int64_t lo = run.offsets[static_cast<size_t>(i)];
+        const int64_t hi = run.offsets[static_cast<size_t>(i + 1)];
+        for (int64_t k = lo; k < hi; ++k) {
+            uint64_t mb = 0;
+            std::memcpy(&mb, &run.mz[static_cast<size_t>(k)], sizeof(uint64_t));
+            uint32_t ib = 0;
+            std::memcpy(&ib, &run.intensity[static_cast<size_t>(k)], sizeof(uint32_t));
+            h ^= mb; h *= 1099511628211ULL;
+            h ^= static_cast<uint64_t>(ib); h *= 1099511628211ULL;
+        }
+        return h;
+    };
+    canonical_spectra(run, peak_hash);
 }
 
 namespace detail {
@@ -542,7 +549,7 @@ inline SpectraRun read_mzml(const std::string& path, int n_threads = 0) {
     // Keep only one source window and a not-yet-closed spectrum. A
     // spectrum can span arbitrarily many windows. Scan only the new
     // bytes plus the possible crossing prefix of the token being sought.
-    constexpr size_t read_size = 8U << 20;
+    constexpr size_t read_size = 16U << 20;
     constexpr std::string_view start = "<spectrum ", finish = "</spectrum>";
     constexpr std::string_view root = "<mzML", end = "</mzML>";
     bool has_root = false, has_end = false, pending = false;
@@ -628,12 +635,31 @@ inline SpectraRun read_mzml(const std::string& path, int n_threads = 0) {
             for (const auto& error : errors) if (!error.empty()) { failure = error; break; }
             if (failure.empty()) {
                 // Keep file order (including unresolved parent links) until
-                // the complete run is available for canonical sorting.
-                for (size_t i = base; i < raw.size(); ++i) {
-                    auto& r = raw[i];
-                    run.mz.insert(run.mz.end(), r.mz.begin(), r.mz.end());
-                    run.intensity.insert(run.intensity.end(), r.intensity.begin(), r.intensity.end());
-                    run.offsets.push_back(static_cast<int64_t>(run.mz.size()));
+                // the complete run is available for canonical sorting; gather peak blocks in parallel.
+                const size_t n_batch = raw.size() - base;
+                const int64_t cur_peaks = static_cast<int64_t>(run.mz.size());
+                std::vector<int64_t> rel_off(n_batch + 1, 0);
+                for (size_t k = 0; k < n_batch; ++k) {
+                    rel_off[k + 1] = rel_off[k] + static_cast<int64_t>(raw[base + k].mz.size());
+                }
+                const int64_t add_peaks = rel_off[n_batch];
+                run.mz.resize(static_cast<size_t>(cur_peaks + add_peaks));
+                run.intensity.resize(static_cast<size_t>(cur_peaks + add_peaks));
+                for (size_t k = 0; k < n_batch; ++k) {
+                    run.offsets.push_back(cur_peaks + rel_off[k + 1]);
+                }
+#ifdef _OPENMP
+                #pragma omp parallel for num_threads(nt) schedule(dynamic, 32) if(nt > 1 && add_peaks >= 65536)
+#endif
+                for (int64_t kk = 0; kk < static_cast<int64_t>(n_batch); ++kk) {
+                    const size_t k = static_cast<size_t>(kk);
+                    auto& r = raw[base + k];
+                    const size_t cnt = r.mz.size();
+                    if (cnt > 0) {
+                        const size_t dst_o = static_cast<size_t>(cur_peaks + rel_off[k]);
+                        std::memcpy(run.mz.data() + dst_o, r.mz.data(), cnt * sizeof(double));
+                        std::memcpy(run.intensity.data() + dst_o, r.intensity.data(), cnt * sizeof(float));
+                    }
                     std::vector<double>().swap(r.mz);
                     std::vector<float>().swap(r.intensity);
                 }
@@ -875,6 +901,135 @@ inline SpectraRun read_mgf(const std::string& path) {
     if (run.n_spectra == 0) throw std::runtime_error("MGF file contains zero spectra");
     canonicalize_run_order(run);
     return run;
+}
+
+// Exact binary serialization of `SpectraRun` for zero-reparse multi-run cohort streaming (`0.0`-ULP bit-identical).
+// RAII buffer/handle lifetimes, pre-resize file-size bounds, and full structural invariant validation.
+struct FileCloser { void operator()(FILE* f) const noexcept { if (f) std::fclose(f); } };
+
+inline void save_spectra_run(const SpectraRun& r, const std::string& path) {
+    std::vector<char> io_buf(4U << 20);
+    std::unique_ptr<FILE, FileCloser> fp(std::fopen(path.c_str(), "wb"));
+    if (!fp) throw std::runtime_error("Cannot open SpectraRun spill file for write: " + path);
+    std::setvbuf(fp.get(), io_buf.data(), _IOFBF, io_buf.size());
+    auto wr_bytes = [&](const void* p, size_t nb) {
+        if (nb > 0 && std::fwrite(p, 1, nb, fp.get()) != nb) {
+            throw std::runtime_error("Short write on SpectraRun spill file: " + path);
+        }
+    };
+    auto wr_vec = [&](const auto& v) {
+        using T = typename std::decay_t<decltype(v)>::value_type;
+        const uint64_t len = static_cast<uint64_t>(v.size());
+        wr_bytes(&len, sizeof(uint64_t));
+        if (len > 0) wr_bytes(v.data(), static_cast<size_t>(len) * sizeof(T));
+    };
+    const uint64_t magic = 0x4355505352554E31ULL;
+    wr_bytes(&magic, sizeof(uint64_t));
+    wr_bytes(&r.n_spectra, sizeof(int64_t));
+    wr_bytes(&r.mobility_peak, sizeof(double));
+    wr_vec(r.offsets);
+    wr_vec(r.mz);
+    wr_vec(r.intensity);
+    wr_vec(r.scan_num);
+    wr_vec(r.ms_level);
+    wr_vec(r.rt_min);
+    wr_vec(r.precursor_mz);
+    wr_vec(r.iso_target);
+    wr_vec(r.iso_lower);
+    wr_vec(r.iso_upper);
+    wr_vec(r.precursor_charge);
+    wr_vec(r.parent_spec_idx);
+    wr_vec(r.faims_cv);
+    wr_vec(r.mobility);
+    wr_vec(r.mobility_lo);
+    wr_vec(r.mobility_hi);
+    if (std::fflush(fp.get()) != 0) throw std::runtime_error("Failed flushing SpectraRun spill file: " + path);
+    FILE* raw = fp.release();
+    if (std::fclose(raw) != 0) throw std::runtime_error("Failed closing SpectraRun spill file: " + path);
+}
+
+inline SpectraRun load_spectra_run(const std::string& path) {
+    // io_buf declared BEFORE fp so fp closes before io_buf destructs on every return or exception!
+    std::vector<char> io_buf(4U << 20);
+    std::unique_ptr<FILE, FileCloser> fp(std::fopen(path.c_str(), "rb"));
+    if (!fp) throw std::runtime_error("Cannot open SpectraRun spill file for read: " + path);
+    std::setvbuf(fp.get(), io_buf.data(), _IOFBF, io_buf.size());
+    if (std::fseek(fp.get(), 0, SEEK_END) != 0) throw std::runtime_error("Cannot seek SpectraRun spill file: " + path);
+    const long long fsz_ll = static_cast<long long>(std::ftell(fp.get()));
+    if (fsz_ll < 0) throw std::runtime_error("Cannot determine size of SpectraRun spill file: " + path);
+    if (std::fseek(fp.get(), 0, SEEK_SET) != 0) throw std::runtime_error("Cannot rewind SpectraRun spill file: " + path);
+    uint64_t rem = static_cast<uint64_t>(fsz_ll);
+
+    auto rd_bytes = [&](void* p, size_t nb) {
+        if (static_cast<uint64_t>(nb) > rem) throw std::runtime_error("Truncated SpectraRun spill file: " + path);
+        if (nb > 0 && std::fread(p, 1, nb, fp.get()) != nb) {
+            throw std::runtime_error("Truncated read on SpectraRun spill file: " + path);
+        }
+        rem -= static_cast<uint64_t>(nb);
+    };
+    auto rd_vec = [&](auto& v) {
+        using T = typename std::decay_t<decltype(v)>::value_type;
+        uint64_t len = 0;
+        rd_bytes(&len, sizeof(uint64_t));
+        if (len > rem / sizeof(T)) throw std::runtime_error("Corrupt vector length in SpectraRun spill file: " + path);
+        v.resize(static_cast<size_t>(len));
+        if (len > 0) rd_bytes(v.data(), static_cast<size_t>(len) * sizeof(T));
+    };
+
+    uint64_t magic = 0;
+    rd_bytes(&magic, sizeof(uint64_t));
+    if (magic != 0x4355505352554E31ULL) throw std::runtime_error("Invalid magic on SpectraRun spill file: " + path);
+    SpectraRun r;
+    rd_bytes(&r.n_spectra, sizeof(int64_t));
+    rd_bytes(&r.mobility_peak, sizeof(double));
+    rd_vec(r.offsets);
+    rd_vec(r.mz);
+    rd_vec(r.intensity);
+    rd_vec(r.scan_num);
+    rd_vec(r.ms_level);
+    rd_vec(r.rt_min);
+    rd_vec(r.precursor_mz);
+    rd_vec(r.iso_target);
+    rd_vec(r.iso_lower);
+    rd_vec(r.iso_upper);
+    rd_vec(r.precursor_charge);
+    rd_vec(r.parent_spec_idx);
+    rd_vec(r.faims_cv);
+    rd_vec(r.mobility);
+    rd_vec(r.mobility_lo);
+    rd_vec(r.mobility_hi);
+    if (rem != 0) throw std::runtime_error("Trailing bytes in SpectraRun spill file: " + path);
+
+    // Structural invariant validation (prevents OOB on any downstream C++ kernel):
+    if (r.n_spectra < 0) throw std::runtime_error("Corrupt SpectraRun spill: negative n_spectra");
+    const size_t ns = static_cast<size_t>(r.n_spectra);
+    if (r.offsets.size() != ns + 1 || r.offsets[0] != 0)
+        throw std::runtime_error("Corrupt SpectraRun spill: invalid offsets header");
+    for (size_t i = 0; i < ns; ++i) {
+        if (r.offsets[i] < 0 || r.offsets[i + 1] < r.offsets[i])
+            throw std::runtime_error("Corrupt SpectraRun spill: non-monotonic offsets");
+    }
+    const size_t n_peaks = static_cast<size_t>(r.offsets[ns]);
+    if (r.mz.size() != n_peaks || r.intensity.size() != n_peaks)
+        throw std::runtime_error("Corrupt SpectraRun spill: peak array length mismatch");
+    if (!r.mobility.empty() && r.mobility.size() != n_peaks)
+        throw std::runtime_error("Corrupt SpectraRun spill: mobility peak length mismatch");
+    auto chk_n = [&](size_t sz, const char* nm) {
+        if (sz != ns) throw std::runtime_error(std::string("Corrupt SpectraRun spill: ") + nm + " length mismatch");
+    };
+    chk_n(r.scan_num.size(), "scan_num");
+    chk_n(r.ms_level.size(), "ms_level");
+    chk_n(r.rt_min.size(), "rt_min");
+    chk_n(r.precursor_mz.size(), "precursor_mz");
+    chk_n(r.iso_target.size(), "iso_target");
+    chk_n(r.iso_lower.size(), "iso_lower");
+    chk_n(r.iso_upper.size(), "iso_upper");
+    chk_n(r.precursor_charge.size(), "precursor_charge");
+    chk_n(r.parent_spec_idx.size(), "parent_spec_idx");
+    if (!r.faims_cv.empty()) chk_n(r.faims_cv.size(), "faims_cv");
+    if (!r.mobility_lo.empty()) chk_n(r.mobility_lo.size(), "mobility_lo");
+    if (!r.mobility_hi.empty()) chk_n(r.mobility_hi.size(), "mobility_hi");
+    return r;
 }
 
 } // namespace cupella

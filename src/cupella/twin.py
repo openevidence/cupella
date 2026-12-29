@@ -349,9 +349,9 @@ def ref_evidence(x: np.ndarray, right: np.ndarray, n_steps: int = 64) -> tuple[n
         return np.full(right.size, start), 0.0
     Z = np.column_stack([*tables, np.ones(right.size)])
     size = Z.shape[1] - 1
-    w, penalty = np.append(np.zeros(size), start), float(size)
+    w, penalty = np.concatenate([np.zeros(size), [start]]), float(size)
     for _ in range(200):
-        ridge = np.append(np.full(size, penalty), 0.0)
+        ridge = np.concatenate([np.full(size, penalty), [0.0]])
         for _ in range(100):
             p = 1.0 / (1.0 + np.exp(-(Z @ w)))
             H = (Z * (p * (1.0 - p))[:, None]).T @ Z + np.diag(ridge)
@@ -393,7 +393,8 @@ def ref_runs_prior(protein: Sequence[Sequence[float]], log_ratio: Sequence[Seque
         p = chance(i, r, b)
         return math.log(max(1e-300, 1.0 - p + p * math.exp(log_ratio[i][r])))
 
-    rows = [[math.exp(sum(shown_one(i, r, b) for r in range(runs))) for b in effect] for i in range(n)]
+    has_pos = [any(searched[i][r] and math.isfinite(log_ratio[i][r]) and log_ratio[i][r] > 0.0 for i in range(n)) for r in range(runs)]
+    rows = [[math.exp(sum(shown_one(i, r, b) for r in range(runs) if has_pos[r])) for b in effect] for i in range(n)]
     for _ in range(1000):
         sums = [0.0] * size
         for row in rows:
@@ -410,7 +411,7 @@ def ref_runs_prior(protein: Sequence[Sequence[float]], log_ratio: Sequence[Seque
     donor_w = [[0.0] * runs for _ in range(runs)]
     for q in range(runs):
         for s in range(runs):
-            if s == q:
+            if s == q or not has_pos[s]:
                 continue
             xs = [pres[q][i] for i in range(n) if searched[i][q] and searched[i][s]]
             ys = [pres[s][i] for i in range(n) if searched[i][q] and searched[i][s]]

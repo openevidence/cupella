@@ -6,7 +6,9 @@ import math
 import re
 
 import hashlib
+import json
 import os
+import shutil
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -265,7 +267,7 @@ def _atomic_write_tsv(path: Path, df: pd.DataFrame, n_threads: int = 0) -> None:
 def _load_run(path: Path, n_threads: int) -> Any:
     ext.give_back_memory()          # what the run before has used
     if is_tims(path):
-        return read_tims(ext, path, n_threads)
+        return read_tims(ext, path, n_threads, compact=None)
     if not path.is_file():
         raise FileNotFoundError(f"Spectra file not found: {path}")
     low = path.name.lower()
@@ -2172,34 +2174,14 @@ def _uniform_subsample(arr: np.ndarray, cap: int) -> np.ndarray:
     return arr[idx]
 
 
-def _hgb_unique_base_cols(X_f32: np.ndarray) -> np.ndarray | None:
+def _hgb_unique_base_cols(X_f32: np.ndarray, n_threads: int = 1) -> np.ndarray | None:
     """Return sorted column indices keeping col 0 and removing exact-constant or exact-bitwise-duplicate
-    earlier columns across all rows of float32 X_f32 (returns None if all columns are retained).
-    Keeping col 0 preserves the root histogram sum; bitwise uint32 comparison keeps +/-0.0 distinct."""
+    earlier columns across all rows of float32 X_f32 (returns None if all columns are retained)."""
     n, d = X_f32.shape
     if n < 2 or d < 2 or not X_f32.flags.c_contiguous or X_f32.dtype != np.float32:
         return None
-    u = X_f32.view(np.uint32)
-    step = max(1, n // 4096)
-    us = u[::step]
-    s_hash: dict[bytes, list[int]] = {us[:, 0].tobytes(): [0]}
-    keep = [0]
-    for j in range(1, d):
-        sj = us[:, j]
-        if bool(np.all(sj == sj[0])) and bool(np.all(u[:, j] == u[0, j])):
-            continue
-        key = sj.tobytes()
-        is_dup = False
-        for i in s_hash.get(key, ()):
-            if np.array_equal(u[:, i], u[:, j]):
-                is_dup = True
-                break
-        if not is_dup:
-            s_hash.setdefault(key, []).append(j)
-            keep.append(j)
-    if len(keep) == d:
-        return None
-    return np.asarray(keep, dtype=np.intp)
+    keep_cpp = np.asarray(ext.unique_base_cols_f32(X_f32, int(max(1, n_threads))), dtype=np.intp)
+    return None if (keep_cpp.size == 0 or keep_cpp.size == d) else keep_cpp
 
 
 def _score_hgb_indexed(
@@ -2227,7 +2209,31 @@ def _build_pa_large_str(items: Sequence[str]) -> Any:
         return np.asarray(items, dtype=object)
 
 
+def _build_cat_str(items: Sequence[str]) -> tuple[pd.Index, np.ndarray]:
+    """Build a strictly unique-category Categorical lookup `(pd.Index, item_to_code_int32)` supporting `.str`, `.groupby`, & Parquet/TSV."""
+    seen: dict[str, int] = {}
+    uniq: list[str] = []
+    codes = np.empty(len(items), dtype=np.int32)
+    for i, s in enumerate(items):
+        c = seen.get(s)
+        if c is None:
+            c = len(uniq)
+            seen[s] = c
+            uniq.append(s)
+        codes[i] = c
+    return pd.Index(uniq, dtype=object), codes
+
+
 def _take_str_series(arr: Any, idx: np.ndarray) -> Any:
+    if isinstance(arr, tuple) and len(arr) == 2:
+        cat_index, item_to_u = arr
+        if idx.size == 0:
+            return pd.Categorical.from_codes(np.empty(0, dtype=np.int8), categories=cat_index[:0])
+        u_codes = item_to_u[idx]
+        used_u, inv = np.unique(u_codes, return_inverse=True)
+        used_cats = cat_index.take(used_u)
+        code_dt = np.int8 if used_cats.size < 127 else (np.int16 if used_cats.size < 32767 else np.int32)
+        return pd.Categorical.from_codes(inv.astype(code_dt, copy=False), categories=used_cats)
     if isinstance(arr, np.ndarray):
         return arr[idx]
     return pd.arrays.ArrowExtensionArray(arr.take(idx))
@@ -2745,7 +2751,21 @@ def _extract_again(
     half = 5.0 * spread + rec["reach"]
     lo, hi, centre = np.full(n, last + 1.0, dtype=np.float32), np.full(n, first - 1.0, dtype=np.float32), np.zeros(n, dtype=np.float32)
     lo[entry], hi[entry], centre[entry] = np.clip(minute - half, first, last), np.clip(minute + half, first, last), minute
-    index = ext.build_dia_run_index(_load_run(rec["path"], n_threads), rec["ms1_scans"], [s[2] for s in rec["strips"]], [s[3] for s in rec["strips"]], n_threads)
+    srun_path = rec.get("srun_spill_path")
+    if srun_path:
+        try:
+            _run_ag = ext.load_spectra_run(srun_path)
+        except Exception:
+            _run_ag = _load_run(rec["path"], n_threads)
+        try:
+            Path(srun_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+        rec["srun_spill_path"] = None
+    else:
+        _run_ag = _load_run(rec["path"], n_threads)
+    index = ext.build_dia_run_index(_run_ag, rec["ms1_scans"], [s[2] for s in rec["strips"]], [s[3] for s in rec["strips"]], n_threads)
+    del _run_ag
     ext.give_back_memory()
     h = ext.score_dia_all_strips_packed(
         index, offset, which, mz, np.ascontiguousarray(library.charge, dtype=np.int32), lo, hi,
@@ -2763,6 +2783,86 @@ def _extract_again(
         None if rec["mobility"] is None else rec["mobility"].evidence(at, h["mobility"]),
     )
     return h if more is None else {**h, "more": more}
+
+
+class _CohortSpillStore:
+    """Zero-overhead raw binary scratch store for multi-run DIA cohorts (`O(1)` in-flight working RAM across 2..1,000+ runs)."""
+
+    def __init__(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="cupella_cohort_")
+        self._dir = Path(self._tmp.name)
+
+    def close(self) -> None:
+        try:
+            self._tmp.cleanup()
+        except OSError:
+            pass
+
+    def write_dict(self, tag: str, data: Mapping[str, np.ndarray]) -> None:
+        meta: list[tuple[str, str, list[int], int]] = []
+        arrs: list[np.ndarray] = []
+        off = 0
+        for k, v in data.items():
+            a = np.ascontiguousarray(v)
+            nb = int(a.nbytes)
+            meta.append((str(k), str(a.dtype), list(a.shape), off))
+            arrs.append(a)
+            off += nb
+        hdr = json.dumps(meta).encode("utf-8")
+        p = self._dir / f"{tag}.bin"
+        with p.open("wb") as f:
+            f.write(len(hdr).to_bytes(4, "little"))
+            f.write(hdr)
+            for a in arrs:
+                a.tofile(f)
+
+    def read_dict(self, tag: str, columns: Sequence[str] | None = None, unlink: bool = False) -> dict[str, np.ndarray]:
+        p = self._dir / f"{tag}.bin"
+        want = set(columns) if columns is not None else None
+        out: dict[str, np.ndarray] = {}
+        with p.open("rb") as f:
+            hlen = int.from_bytes(f.read(4), "little")
+            meta = json.loads(f.read(hlen).decode("utf-8"))
+            base = 4 + hlen
+            for k, dt_s, shp, off in meta:
+                if want is not None and k not in want:
+                    continue
+                dt = np.dtype(dt_s)
+                cnt = int(np.prod(shp, dtype=np.int64)) if shp else 1
+                if cnt == 0:
+                    out[k] = np.empty(shp, dtype=dt)
+                else:
+                    f.seek(base + int(off))
+                    out[k] = np.fromfile(f, dtype=dt, count=cnt).reshape(shp)
+        if unlink:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+        return out
+
+    def stream_join(self, tags: Sequence[str], row_counts: Sequence[int], schema: Mapping[str, tuple[np.dtype, tuple[int, ...]]]) -> dict[str, np.ndarray]:
+        total = int(sum(row_counts))
+        out: dict[str, np.ndarray] = {}
+        col_names = list(schema.keys())
+        for ci, name in enumerate(col_names):
+            dt, tail_shp = schema[name]
+            col = np.empty((total, *tail_shp), dtype=dt)
+            pos = 0
+            is_last_col = (ci + 1 == len(col_names))
+            for tag, nr in zip(tags, row_counts):
+                if nr > 0:
+                    part = self.read_dict(tag, columns=(name,), unlink=is_last_col)[name]
+                    col[pos : pos + nr] = part
+                    del part
+                elif is_last_col:
+                    try:
+                        (self._dir / f"{tag}.bin").unlink()
+                    except OSError:
+                        pass
+                pos += nr
+            out[name] = col
+        return out
 
 
 def _join_dia_winners(parts: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
@@ -3039,7 +3139,7 @@ def _library_of_runs(
     # envelope in the direct search with at least the median score of decoys, be it as target or as decoy. The library holds only the
     # kinds of forms that were found: of others nobody knows when they elute.
     frag_win = (max(200.0, models.mz_lo), min(1800.0, models.mz_hi))
-    shown = np.unique(np.append(peptidoform_strata(np.zeros(len(found), dtype=np.uint8), mod_kind(kinds)), 0))
+    shown = np.unique(np.concatenate([peptidoform_strata(np.zeros(len(found), dtype=np.uint8), mod_kind(kinds)), [0]]))
     wins = _union([s.wins for s in searches])
     wins = wins[np.isin(signature_strata(wins >> 3), shown)]
     whole = np.unique(found["key"].to_numpy(dtype=np.int64)[(kinds == 0).all(axis=1)] >> 33) // (m + 1)
@@ -3141,980 +3241,1094 @@ def _search_dia_pipeline(
     t0 = time.perf_counter()
     m = library.n_decoys_per_target
     dia_runs: list[dict[str, Any]] = []
-    feat_names: list[str] = list(ext.dia_packed_feature_names())
+    spill: _CohortSpillStore | None = _CohortSpillStore() if len(paths) >= 2 else None
+    win_schema: dict[str, tuple[np.dtype, tuple[int, ...]]] | None = None
+    try:
+        feat_names: list[str] = list(ext.dia_packed_feature_names())
 
-    # Precompute target precursor m/z, library index, permutation-invariant RT features,
-    # canonical I/L-peptide CV group hash & xby mask by pair_id (shared identically across runs!)
-    n_pairs_u = int(library.pair_id.max()) + 1 if library.n_prec > 0 else 0
-    t_pmz_arr = np.zeros(n_pairs_u, dtype=np.float64)
-    t_lib_idx = np.full(n_pairs_u, -1, dtype=np.int32)
-    pair_irt = np.zeros(n_pairs_u, dtype=np.float64)
-    pair_charge = np.zeros(n_pairs_u, dtype=np.int32)
-    pair_seqs = [""] * n_pairs_u
-    pair_il = [""] * n_pairs_u
-    pair_use_xby = np.zeros(n_pairs_u, dtype=np.uint8)
-    pair_cv_gid = np.zeros(n_pairs_u, dtype=np.uint64)
-    pair_phos_info: dict[int, tuple[int, list[int], list[float], bool]] = {}
-    if library.n_prec > 0:
-        t_pos = np.flatnonzero(library.decoy_rank == 0)
-        t_pids = library.pair_id[t_pos]
-        t_pmz_arr[t_pids] = library.precursor_mz[t_pos]
-        t_lib_idx[t_pids] = t_pos.astype(np.int32)
-        pair_irt[t_pids] = library.irt[t_pos]
-        pair_charge[t_pids] = library.charge[t_pos]
-        pseq_lib = library.pep_seq
-        mseq_lib = library.mod_seq
-        for pid_v, ti in zip(t_pids.tolist(), t_pos.tolist()):
-            sq = pseq_lib[ti]
-            pair_seqs[pid_v] = sq
-            pair_il[pid_v] = sq.replace("I", "L")
-            ms_v = mseq_lib[ti]
-            if _is_standard_carbam_modseq(ms_v):
-                pair_use_xby[pid_v] = 1
-            elif has_phospho_mod(ms_v):
-                _, pp_l, fp_l, fm_l, hc_v = parse_mod_seq_phospho(ms_v)
-                if pp_l:
-                    pair_phos_info[pid_v] = (len(pp_l), fp_l, fm_l, hc_v)
-        pair_cv_gid = sequence_cv_group_ids(pair_il)
-        del t_pids, t_pos
-        # Peptides and proteins of the whole library: one that was searched and not seen counts as well.
-        pairs = np.flatnonzero(t_lib_idx >= 0).astype(np.int32)
-        peptide_of, all_prots, off_p, ids_p_arr = ext.build_dia_il_prot_csr(pairs, t_lib_idx, pair_seqs, library.proteins)
-        n_il = int(off_p.size) - 1
-        pair_peptide = np.full(n_pairs_u, -1, dtype=np.int64)
-        pair_peptide[pairs] = peptide_of
-        space = SearchSpace.complete(off_p, ids_p_arr, len(all_prots))
+        # Precompute target precursor m/z, library index, permutation-invariant RT features,
+        # canonical I/L-peptide CV group hash & xby mask by pair_id (shared identically across runs!)
+        n_pairs_u = int(library.pair_id.max()) + 1 if library.n_prec > 0 else 0
+        t_pmz_arr = np.zeros(n_pairs_u, dtype=np.float64)
+        t_lib_idx = np.full(n_pairs_u, -1, dtype=np.int32)
+        pair_irt = np.zeros(n_pairs_u, dtype=np.float64)
+        pair_charge = np.zeros(n_pairs_u, dtype=np.int32)
+        pair_seqs = [""] * n_pairs_u
+        pair_il = [""] * n_pairs_u
+        pair_use_xby = np.zeros(n_pairs_u, dtype=np.uint8)
+        pair_cv_gid = np.zeros(n_pairs_u, dtype=np.uint64)
+        pair_phos_info: dict[int, tuple[int, list[int], list[float], bool]] = {}
+        if library.n_prec > 0:
+            t_pos = np.flatnonzero(library.decoy_rank == 0)
+            t_pids = library.pair_id[t_pos]
+            t_pmz_arr[t_pids] = library.precursor_mz[t_pos]
+            t_lib_idx[t_pids] = t_pos.astype(np.int32)
+            pair_irt[t_pids] = library.irt[t_pos]
+            pair_charge[t_pids] = library.charge[t_pos]
+            pseq_lib = library.pep_seq
+            mseq_lib = library.mod_seq
+            for pid_v, ti in zip(t_pids.tolist(), t_pos.tolist()):
+                sq = pseq_lib[ti]
+                pair_seqs[pid_v] = sq
+                pair_il[pid_v] = sq.replace("I", "L")
+                ms_v = mseq_lib[ti]
+                if _is_standard_carbam_modseq(ms_v):
+                    pair_use_xby[pid_v] = 1
+                elif has_phospho_mod(ms_v):
+                    _, pp_l, fp_l, fm_l, hc_v = parse_mod_seq_phospho(ms_v)
+                    if pp_l:
+                        pair_phos_info[pid_v] = (len(pp_l), fp_l, fm_l, hc_v)
+            pair_cv_gid = sequence_cv_group_ids(pair_il)
+            del t_pids, t_pos
+            # Peptides and proteins of the whole library: one that was searched and not seen counts as well.
+            pairs = np.flatnonzero(t_lib_idx >= 0).astype(np.int32)
+            peptide_of, all_prots, off_p, ids_p_arr = ext.build_dia_il_prot_csr(pairs, t_lib_idx, pair_seqs, library.proteins)
+            n_il = int(off_p.size) - 1
+            pair_peptide = np.full(n_pairs_u, -1, dtype=np.int64)
+            pair_peptide[pairs] = peptide_of
+            space = SearchSpace.complete(off_p, ids_p_arr, len(all_prots))
 
-    def of_rows(entry: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
-        """Pair, decoy rank and peptide of every row, and which rows may teach (all but decoys that keep the peptide of their target)."""
-        pair = library.pair_id[entry].astype(np.int64)
-        return pair, library.decoy_rank[entry], pair_peptide[pair], None if library.displaced is None else ~library.displaced[entry]
+        def of_rows(entry: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
+            """Pair, decoy rank and peptide of every row, and which rows may teach (all but decoys that keep the peptide of their target)."""
+            pair = library.pair_id[entry].astype(np.int64)
+            return pair, library.decoy_rank[entry], pair_peptide[pair], None if library.displaced is None else ~library.displaced[entry]
 
-    pair_rt_feats = ext.DiaRtRows(pair_seqs, pair_charge, pair_irt)
-    has_distinct_decoy_irt = bool(library.n_prec > 0 and np.any(library.irt != pair_irt[library.pair_id]))
-    prec_rt_feats = ext.DiaRtRows(library.pep_seq, library.charge, library.irt) if has_distinct_decoy_irt else None
-    use_xby_all = pair_use_xby[library.pair_id] if library.n_prec > 0 else np.empty(0, dtype=np.uint8)
-    del pair_charge, pair_il, pair_use_xby, t_pmz_arr
-    if library.n_prec > 0:
-        seq_buf_all = "".join(library.pep_seq).encode("ascii", errors="replace")
-        seq_lens = np.fromiter((len(s) for s in library.pep_seq), dtype=np.int32, count=library.n_prec)
-        seq_off_all = np.empty(library.n_prec + 1, dtype=np.int32)
-        seq_off_all[0] = 0
-        np.cumsum(seq_lens, out=seq_off_all[1:])
-        del seq_lens
-    else:
-        seq_buf_all = b""
-        seq_off_all = np.zeros(1, dtype=np.int32)
-    empty_bytes = b""
-    empty_i32 = np.empty(0, dtype=np.int32)
-    empty_f32 = np.empty(0, dtype=np.float32)
-
-    for r_i, p in enumerate(paths):
-        run_id = p.stem
-        tr0 = time.perf_counter()
-        run = at_hand.pop() if r_i == 0 and at_hand else _load_run(p, n_threads)
-        meta = run.metadata()
-        run_fp, run_fp_h = _run_content_fingerprint(run, meta)
-        ms_level = np.asarray(meta["ms_level"])
-        rts = np.asarray(meta["rt_min"], dtype=np.float32)
-        ms1_scans = np.flatnonzero(ms_level == 1).astype(np.int32)
-        if ms1_scans.size > 1:
-            ms1_rts_v = rts[ms1_scans]
-            if bool(np.any(ms1_rts_v[1:] < ms1_rts_v[:-1]) or np.any(np.isnan(ms1_rts_v[:-1]) & ~np.isnan(ms1_rts_v[1:]))):
-                ms1_scans = ms1_scans[np.argsort(ms1_rts_v, kind="mergesort")]
-        ms2_scans = np.flatnonzero(ms_level == 2).astype(np.int32)
-        rt_min_v = float(rts.min()) if rts.size else 0.0
-        rt_max_v = float(rts.max()) if rts.size else 1.0
-        offs_a = np.asarray(meta["offsets"])
-        med_ms2_peaks = float(np.median(offs_a[ms2_scans + 1] - offs_a[ms2_scans])) if ms2_scans.size else 100.0
-        # Exact Student-t(df=4) peak density p_t4(0) = 3/8 vs empirical Poisson MS2 peak density lambda_ppm:
-        # f_t4(tau; sig) = (3/(8*sig)) * (1 + (tau/(2*sig))^2)^(-5/2) = lambda_ppm
-        #   => tau* / sig = 2 * sqrt((3 / (8 * sig * lambda_ppm))^(2/5) - 1)
-        _samp_mzs = []
-        sampled_mobility: list[np.ndarray] = []
-        if ms2_scans.size:
-            for _si in _uniform_subsample(ms2_scans, 256):
-                _smz, _ = run.spectrum_peaks(int(_si))
-                if _smz.size:
-                    _samp_mzs.append(_smz)
-                    sampled_mobility.append(np.asarray(run.spectrum_mobility(int(_si))))
-        if _samp_mzs:
-            _all_smz = np.concatenate(_samp_mzs)
-            _mz_lo, _mz_hi = float(np.percentile(_all_smz, 1)), float(np.percentile(_all_smz, 99))
-            _mz_span_ppm = 1e6 * math.log(max(_mz_hi, _mz_lo + 1.0) / max(_mz_lo, 50.0))
+        pair_rt_feats = ext.DiaRtRows(pair_seqs, pair_charge, pair_irt)
+        has_distinct_decoy_irt = bool(library.n_prec > 0 and np.any(library.irt != pair_irt[library.pair_id]))
+        prec_rt_feats = ext.DiaRtRows(library.pep_seq, library.charge, library.irt) if has_distinct_decoy_irt else None
+        use_xby_all = pair_use_xby[library.pair_id] if library.n_prec > 0 else np.empty(0, dtype=np.uint8)
+        del pair_charge, pair_il, pair_use_xby, t_pmz_arr
+        if library.n_prec > 0:
+            seq_buf_all = "".join(library.pep_seq).encode("ascii", errors="replace")
+            seq_lens = np.fromiter((len(s) for s in library.pep_seq), dtype=np.int32, count=library.n_prec)
+            seq_off_all = np.empty(library.n_prec + 1, dtype=np.int32)
+            seq_off_all[0] = 0
+            np.cumsum(seq_lens, out=seq_off_all[1:])
+            del seq_lens
         else:
-            _mz_span_ppm = 1e6 * math.log(1800.0 / 150.0)
-        ms2_lambda_ppm = (0.98 * max(1.0, med_ms2_peaks)) / max(1e5, _mz_span_ppm)
+            seq_buf_all = b""
+            seq_off_all = np.zeros(1, dtype=np.int32)
+        empty_bytes = b""
+        empty_i32 = np.empty(0, dtype=np.int32)
+        empty_f32 = np.empty(0, dtype=np.float32)
 
-        # Group MS2 scans into deterministic isolation windows (0.1 Da key)
-        lo_a = np.asarray(meta["iso_lower"])[ms2_scans]
-        hi_a = np.asarray(meta["iso_upper"])[ms2_scans]
-        win_keys = np.round(lo_a * 10.0).astype(np.int64) * 100000 + np.round(hi_a * 10.0).astype(np.int64)
-        uniq_keys = np.unique(win_keys)
-        raw_windows: list[tuple[float, float, np.ndarray]] = []
-        for wk in uniq_keys:
-            idx = ms2_scans[win_keys == wk]
-            if idx.size < 3:
-                continue
-            idx = idx[np.argsort(rts[idx], kind="mergesort")]
-            w_lo = float(np.median(meta["iso_lower"][idx]))
-            w_hi = float(np.median(meta["iso_upper"][idx]))
-            if w_hi <= w_lo:
-                continue
-            raw_windows.append((w_lo, w_hi, idx.astype(np.int32)))
-        raw_windows.sort(key=lambda w: (w[0], w[1]))
+        for r_i, p in enumerate(paths):
+            run_id = p.stem
+            tr0 = time.perf_counter()
+            run = at_hand.pop() if r_i == 0 and at_hand else _load_run(p, n_threads)
+            meta = run.metadata()
+            run_fp, run_fp_h = _run_content_fingerprint(run, meta)
+            ms_level = np.asarray(meta["ms_level"])
+            rts = np.asarray(meta["rt_min"], dtype=np.float32)
+            ms1_scans = np.flatnonzero(ms_level == 1).astype(np.int32)
+            if ms1_scans.size > 1:
+                ms1_rts_v = rts[ms1_scans]
+                if bool(np.any(ms1_rts_v[1:] < ms1_rts_v[:-1]) or np.any(np.isnan(ms1_rts_v[:-1]) & ~np.isnan(ms1_rts_v[1:]))):
+                    ms1_scans = ms1_scans[np.argsort(ms1_rts_v, kind="mergesort")]
+            ms2_scans = np.flatnonzero(ms_level == 2).astype(np.int32)
+            rt_min_v = float(rts.min()) if rts.size else 0.0
+            rt_max_v = float(rts.max()) if rts.size else 1.0
+            offs_a = np.asarray(meta["offsets"])
+            med_ms2_peaks = float(np.median(offs_a[ms2_scans + 1] - offs_a[ms2_scans])) if ms2_scans.size else 100.0
+            # Exact Student-t(df=4) peak density p_t4(0) = 3/8 vs empirical Poisson MS2 peak density lambda_ppm:
+            # f_t4(tau; sig) = (3/(8*sig)) * (1 + (tau/(2*sig))^2)^(-5/2) = lambda_ppm
+            #   => tau* / sig = 2 * sqrt((3 / (8 * sig * lambda_ppm))^(2/5) - 1)
+            _samp_mzs = []
+            sampled_mobility: list[np.ndarray] = []
+            if ms2_scans.size:
+                for _si in _uniform_subsample(ms2_scans, 256):
+                    _smz, _ = run.spectrum_peaks(int(_si))
+                    if _smz.size:
+                        _samp_mzs.append(_smz)
+                        sampled_mobility.append(np.asarray(run.spectrum_mobility(int(_si))))
+            if _samp_mzs:
+                _all_smz = np.concatenate(_samp_mzs)
+                _mz_lo, _mz_hi = float(np.percentile(_all_smz, 1)), float(np.percentile(_all_smz, 99))
+                _mz_span_ppm = 1e6 * math.log(max(_mz_hi, _mz_lo + 1.0) / max(_mz_lo, 50.0))
+            else:
+                _mz_span_ppm = 1e6 * math.log(1800.0 / 150.0)
+            ms2_lambda_ppm = (0.98 * max(1.0, med_ms2_peaks)) / max(1e5, _mz_span_ppm)
 
-        # Build disjoint m/z strips: only treat an overlap as staggered when it covers >= 25%
-        # of the narrower enclosing window; narrow guard overlaps (e.g. 1 Da on 30 Da windows)
-        # are split at their midpoint so precursors stay in the single window farthest from the edge.
-        edges = sorted({round(v, 3) for w_lo, w_hi, _ in raw_windows for v in (w_lo, w_hi)})
-        raw_pieces: list[tuple[float, float, tuple[int, ...]]] = []
-        for s_lo, s_hi in zip(edges[:-1], edges[1:]):
-            if s_hi - s_lo < 0.05:
-                continue
-            mid = 0.5 * (s_lo + s_hi)
-            enc_ids = [wi for wi, (w_lo, w_hi, _) in enumerate(raw_windows) if w_lo <= mid < w_hi]
-            if not enc_ids:
-                continue
-            if len(enc_ids) == 2:
-                min_w = min(raw_windows[enc_ids[0]][1] - raw_windows[enc_ids[0]][0],
-                            raw_windows[enc_ids[1]][1] - raw_windows[enc_ids[1]][0])
-                if (s_hi - s_lo) < 0.25 * min_w:
-                    raw_pieces.append((s_lo, mid, (enc_ids[0],)))
-                    raw_pieces.append((mid, s_hi, (enc_ids[1],)))
+            # Group MS2 scans into deterministic isolation windows (0.1 Da key)
+            lo_a = np.asarray(meta["iso_lower"])[ms2_scans]
+            hi_a = np.asarray(meta["iso_upper"])[ms2_scans]
+            win_keys = np.round(lo_a * 10.0).astype(np.int64) * 100000 + np.round(hi_a * 10.0).astype(np.int64)
+            uniq_keys = np.unique(win_keys)
+            raw_windows: list[tuple[float, float, np.ndarray]] = []
+            for wk in uniq_keys:
+                idx = ms2_scans[win_keys == wk]
+                if idx.size < 3:
                     continue
-            raw_pieces.append((s_lo, s_hi, tuple(enc_ids)))
-        # Coalesce adjacent pieces belonging to the exact same single enclosing window
-        merged_pieces: list[tuple[float, float, tuple[int, ...]]] = []
-        for s_lo, s_hi, eids in raw_pieces:
-            if merged_pieces and len(eids) == 1 and merged_pieces[-1][2] == eids and abs(merged_pieces[-1][1] - s_lo) < 1e-4:
-                merged_pieces[-1] = (merged_pieces[-1][0], s_hi, eids)
-            else:
-                merged_pieces.append((s_lo, s_hi, eids))
-        strips: list[tuple[float, float, np.ndarray, np.ndarray]] = []
-        for s_lo, s_hi, eids in merged_pieces:
-            if len(eids) == 1:
-                merged = raw_windows[eids[0]][2]
-                par = np.zeros(merged.size, dtype=np.int8)
-            else:
-                enc = [raw_windows[wi][2] for wi in eids]
-                merged = np.concatenate(enc)
-                par = np.concatenate([np.full(e.size, ei & 1, dtype=np.int8) for ei, e in enumerate(enc)])
-                ord_m = np.lexsort((merged, rts[merged]))
-                merged = merged[ord_m]
-                par = par[ord_m]
-                if merged.size > 1:
-                    keep_u = np.concatenate(([True], merged[1:] != merged[:-1]))
-                    merged = merged[keep_u]
-                    par = par[keep_u]
-            if merged.size >= 3:
-                strips.append((s_lo, s_hi, merged.astype(np.int32), par))
-        mob, cells = None, None
-        if run.has_mobility:
-            mob = MobilityModel(library, pair_seqs, pair_cv_gid, float(run.mobility_peak))
-            cells = Cells(lo_a, hi_a, np.asarray(meta["mobility_lo"])[ms2_scans], np.asarray(meta["mobility_hi"])[ms2_scans], ms2_scans, rts[ms2_scans])
-            strips = [(lo, hi, sc, np.zeros(sc.size, dtype=np.int8)) for lo, hi, sc in zip(cells.lower.tolist(), cells.upper.tolist(), cells.scans)]
+                idx = idx[np.argsort(rts[idx], kind="mergesort")]
+                w_lo = float(np.median(meta["iso_lower"][idx]))
+                w_hi = float(np.median(meta["iso_upper"][idx]))
+                if w_hi <= w_lo:
+                    continue
+                raw_windows.append((w_lo, w_hi, idx.astype(np.int32)))
+            raw_windows.sort(key=lambda w: (w[0], w[1]))
 
-        # Assign each precursor to its OWN exact precursor_mz strip; retain a pair_id iff all its members fit.
-        own_mz_all = library.precursor_mz
-        win_precs: list[np.ndarray] = [np.empty(0, dtype=np.int32) for _ in strips]
-        s_lo_arr = np.array([s[0] for s in strips], dtype=np.float64) if strips else np.empty(0, dtype=np.float64)
-        s_hi_arr = np.array([s[1] for s in strips], dtype=np.float64) if strips else np.empty(0, dtype=np.float64)
-        if strips and own_mz_all.size > 0 and n_pairs_u > 0 and cells is None:
-            sidx_p = np.searchsorted(s_lo_arr, own_mz_all, side="right") - 1
-            valid_mask = (sidx_p >= 0) & (own_mz_all < s_hi_arr[np.maximum(0, sidx_p)])
-            pair_cnt = np.bincount(library.pair_id[valid_mask], minlength=n_pairs_u)
-            valid_mask = valid_mask & (pair_cnt[library.pair_id] == np.bincount(library.pair_id, minlength=n_pairs_u)[library.pair_id])
-            valid_p = np.flatnonzero(valid_mask).astype(np.int32)
-            if valid_p.size > 0:
-                sv = sidx_p[valid_p]
-                ord_v = np.lexsort((valid_p, sv))
-                sv_s = sv[ord_v]
-                vp_s = valid_p[ord_v]
-                u_w, st_w, cnt_w = np.unique(sv_s, return_index=True, return_counts=True)
-                for wi, st, cnt in zip(u_w.tolist(), st_w.tolist(), cnt_w.tolist()):
-                    win_precs[wi] = vp_s[st : st + cnt]
-                del sv, ord_v, sv_s, vp_s
-            del valid_mask, valid_p, pair_cnt, sidx_p
+            # Build disjoint m/z strips: only treat an overlap as staggered when it covers >= 25%
+            # of the narrower enclosing window; narrow guard overlaps (e.g. 1 Da on 30 Da windows)
+            # are split at their midpoint so precursors stay in the single window farthest from the edge.
+            edges = sorted({round(v, 3) for w_lo, w_hi, _ in raw_windows for v in (w_lo, w_hi)})
+            raw_pieces: list[tuple[float, float, tuple[int, ...]]] = []
+            for s_lo, s_hi in zip(edges[:-1], edges[1:]):
+                if s_hi - s_lo < 0.05:
+                    continue
+                mid = 0.5 * (s_lo + s_hi)
+                enc_ids = [wi for wi, (w_lo, w_hi, _) in enumerate(raw_windows) if w_lo <= mid < w_hi]
+                if not enc_ids:
+                    continue
+                if len(enc_ids) == 2:
+                    min_w = min(raw_windows[enc_ids[0]][1] - raw_windows[enc_ids[0]][0],
+                                raw_windows[enc_ids[1]][1] - raw_windows[enc_ids[1]][0])
+                    if (s_hi - s_lo) < 0.25 * min_w:
+                        raw_pieces.append((s_lo, mid, (enc_ids[0],)))
+                        raw_pieces.append((mid, s_hi, (enc_ids[1],)))
+                        continue
+                raw_pieces.append((s_lo, s_hi, tuple(enc_ids)))
+            # Coalesce adjacent pieces belonging to the exact same single enclosing window
+            merged_pieces: list[tuple[float, float, tuple[int, ...]]] = []
+            for s_lo, s_hi, eids in raw_pieces:
+                if merged_pieces and len(eids) == 1 and merged_pieces[-1][2] == eids and abs(merged_pieces[-1][1] - s_lo) < 1e-4:
+                    merged_pieces[-1] = (merged_pieces[-1][0], s_hi, eids)
+                else:
+                    merged_pieces.append((s_lo, s_hi, eids))
+            strips: list[tuple[float, float, np.ndarray, np.ndarray]] = []
+            for s_lo, s_hi, eids in merged_pieces:
+                if len(eids) == 1:
+                    merged = raw_windows[eids[0]][2]
+                    par = np.zeros(merged.size, dtype=np.int8)
+                else:
+                    enc = [raw_windows[wi][2] for wi in eids]
+                    merged = np.concatenate(enc)
+                    par = np.concatenate([np.full(e.size, ei & 1, dtype=np.int8) for ei, e in enumerate(enc)])
+                    ord_m = np.lexsort((merged, rts[merged]))
+                    merged = merged[ord_m]
+                    par = par[ord_m]
+                    if merged.size > 1:
+                        keep_u = np.concatenate(([True], merged[1:] != merged[:-1]))
+                        merged = merged[keep_u]
+                        par = par[keep_u]
+                if merged.size >= 3:
+                    strips.append((s_lo, s_hi, merged.astype(np.int32), par))
+            mob, cells = None, None
+            if run.has_mobility:
+                mob = MobilityModel(library, pair_seqs, pair_cv_gid, float(run.mobility_peak))
+                cells = Cells(lo_a, hi_a, np.asarray(meta["mobility_lo"])[ms2_scans], np.asarray(meta["mobility_hi"])[ms2_scans], ms2_scans, rts[ms2_scans])
+                strips = [(lo, hi, sc, np.zeros(sc.size, dtype=np.int8)) for lo, hi, sc in zip(cells.lower.tolist(), cells.upper.tolist(), cells.scans)]
 
-        run_idx_cpp = ext.build_dia_run_index(
-            run, ms1_scans, [s[2] for s in strips], [s[3] for s in strips], n_threads
-        )
-        # The strip index owns its spectra. Only phosphosite localization still uses the raw run.
-        n_spec_run = int(run.n_spectra)
-        if not pair_phos_info:
-            run = None
-            ext.give_back_memory()
-        sp_lens = np.fromiter((wp.size for wp in win_precs), dtype=np.int64, count=len(win_precs))
-        strip_prec_off = np.empty(len(win_precs) + 1, dtype=np.int64)
-        strip_prec_off[0] = 0
-        np.cumsum(sp_lens, out=strip_prec_off[1:])
-        strip_prec_ids = np.concatenate(win_precs) if int(strip_prec_off[-1]) > 0 else np.empty(0, dtype=np.int32)
-        del win_precs
-        lib_pmz_c = np.ascontiguousarray(library.precursor_mz, dtype=np.float64)
-        lib_z_c = np.ascontiguousarray(library.charge, dtype=np.int32)
-        lib_foff_c = np.ascontiguousarray(library.frag_offsets, dtype=np.int64)
-        lib_fmz_c = np.ascontiguousarray(library.frag_mz, dtype=np.float64)
-        lib_fint_c = np.ascontiguousarray(library.frag_int, dtype=np.float32)
-        lib_pid_c = np.ascontiguousarray(library.pair_id, dtype=np.int32)
+            # Assign each precursor to its OWN exact precursor_mz strip; retain a pair_id iff all its members fit.
+            own_mz_all = library.precursor_mz
+            win_precs: list[np.ndarray] = [np.empty(0, dtype=np.int32) for _ in strips]
+            s_lo_arr = np.array([s[0] for s in strips], dtype=np.float64) if strips else np.empty(0, dtype=np.float64)
+            s_hi_arr = np.array([s[1] for s in strips], dtype=np.float64) if strips else np.empty(0, dtype=np.float64)
+            if strips and own_mz_all.size > 0 and n_pairs_u > 0 and cells is None:
+                sidx_p = np.searchsorted(s_lo_arr, own_mz_all, side="right") - 1
+                valid_mask = (sidx_p >= 0) & (own_mz_all < s_hi_arr[np.maximum(0, sidx_p)])
+                pair_cnt = np.bincount(library.pair_id[valid_mask], minlength=n_pairs_u)
+                valid_mask = valid_mask & (pair_cnt[library.pair_id] == np.bincount(library.pair_id, minlength=n_pairs_u)[library.pair_id])
+                valid_p = np.flatnonzero(valid_mask).astype(np.int32)
+                if valid_p.size > 0:
+                    sv = sidx_p[valid_p]
+                    ord_v = np.lexsort((valid_p, sv))
+                    sv_s = sv[ord_v]
+                    vp_s = valid_p[ord_v]
+                    u_w, st_w, cnt_w = np.unique(sv_s, return_index=True, return_counts=True)
+                    for wi, st, cnt in zip(u_w.tolist(), st_w.tolist(), cnt_w.tolist()):
+                        win_precs[wi] = vp_s[st : st + cnt]
+                    del sv, ord_v, sv_s, vp_s
+                del valid_mask, valid_p, pair_cnt, sidx_p
 
-        def _run_pass(
-            ms2_tol_p: float, ms2_shift_p: float, ms1_tol_p: float, ms1_shift_p: float,
-            sigma_sc_p: float, rt_lo_all: np.ndarray, rt_hi_all: np.ndarray, top_p: int,
-            raw_pick_mix: float = 0.25, do_xby: bool = True, run_nnls: bool = False,
-            pred_rt_all: np.ndarray | None = None, rt_sigma_p: float = 0.0,
-            min_frag_hits: int = 3, ms1_sig_p: float = 5.0, ms2_sig_p: float = 2.0, promise: ext.Promise | None = None,
-        ) -> dict[str, np.ndarray]:
-            off_use, ids_use, window = strip_prec_off, strip_prec_ids, None
-            if cells is not None and mob is not None:
-                window = mob.window()
-                off_use, ids_use = whole_pairs(*cells.assign(own_mz_all, window), library.pair_id, n_pairs_u)
-            if ids_use.size == 0 or not strips:
-                return {}
-            sb_use = seq_buf_all if do_xby else empty_bytes
-            so_use = seq_off_all if do_xby else empty_i32
-            ux_use = use_xby_all if do_xby else np.empty(0, dtype=np.uint8)
-            prt_use = np.ascontiguousarray(pred_rt_all, dtype=np.float32) if pred_rt_all is not None else empty_f32
-            fi_use = lib_fint_c
-            h = ext.score_dia_all_strips_packed(
-                run_idx_cpp, off_use, ids_use,
-                lib_pmz_c, lib_z_c,
-                np.ascontiguousarray(rt_lo_all, dtype=np.float32),
-                np.ascontiguousarray(rt_hi_all, dtype=np.float32),
-                lib_foff_c, lib_fmz_c, fi_use,
-                ms2_tol_p, ms2_shift_p, ms1_tol_p, ms1_shift_p,
-                sigma_sc_p, top_p, n_threads, raw_pick_mix,
-                lib_pid_c, sb_use, so_use, ux_use, run_nnls,
-                prt_use, rt_sigma_p, min_frag_hits, ms1_sig_p, ms2_sig_p,
-                *(_mobility_arguments(mob, window, library.n_prec)), promise=promise,
+            run_idx_cpp = ext.build_dia_run_index(
+                run, ms1_scans, [s[2] for s in strips], [s[3] for s in strips], n_threads
             )
-            if cells is not None and window is None and h["prec_idx"].size > 0:
-                h = one_list_per_entry(h, top_p)
-            return h if h["prec_idx"].size > 0 else {}
+            # The strip index owns its spectra. Spill binary SpectraRun for multi-run second look before freeing raw run.
+            n_spec_run = int(run.n_spectra)
+            srun_spill_path: str | None = None
+            if spill is not None and not run.has_mobility:
+                try:
+                    if shutil.disk_usage(spill._dir).free >= (4 << 30):
+                        sp_p = str(spill._dir / f"srun_{len(dia_runs)}.bin")
+                        ext.save_spectra_run(run, sp_p)
+                        srun_spill_path = sp_p
+                except OSError:
+                    srun_spill_path = None
+            if not pair_phos_info:
+                run = None
+                ext.give_back_memory()
+            sp_lens = np.fromiter((wp.size for wp in win_precs), dtype=np.int64, count=len(win_precs))
+            strip_prec_off = np.empty(len(win_precs) + 1, dtype=np.int64)
+            strip_prec_off[0] = 0
+            np.cumsum(sp_lens, out=strip_prec_off[1:])
+            strip_prec_ids = np.concatenate(win_precs) if int(strip_prec_off[-1]) > 0 else np.empty(0, dtype=np.int32)
+            del win_precs
+            lib_pmz_c = np.ascontiguousarray(library.precursor_mz, dtype=np.float64)
+            lib_z_c = np.ascontiguousarray(library.charge, dtype=np.int32)
+            lib_foff_c = np.ascontiguousarray(library.frag_offsets, dtype=np.int64)
+            lib_fmz_c = np.ascontiguousarray(library.frag_mz, dtype=np.float64)
+            lib_fint_c = np.ascontiguousarray(library.frag_int, dtype=np.float32)
+            lib_pid_c = np.ascontiguousarray(library.pair_id, dtype=np.int32)
 
-        # Progressive multi-round Pass-1 calibration (30k -> 70k -> 110k pair-symmetric subsets,
-        # fast 2-fold OOF IRLS anchor selection, shift-invariant Round 0, iterative tolerance tightening)
-        n_pairs_lib = max(1, n_pairs_u)
-        ms2_shift, ms2_sig, ms2_sig_wide, ms2_tol = 0.0, 2.5, 0.0, 20.0
-        ms1_shift, ms1_sig, ms1_tol = 0.0, 5.0, 15.0
-        sigma_sc = 1.8
-        cycle = float(np.median([np.median(np.diff(rts[w_sc])) for _, _, w_sc, _ in strips if w_sc.size > 1] or [0.05]))
-        rt_mod = _fit_dia_rt_model(np.array([]), np.array([]), rt_min_v, rt_max_v, finest=cycle)
-        n_anch = 0
-        cal_rounds_info: list[int] = []
-        cal_seed_info: list[dict] = []
-        pass2_seed_info: dict = {}
+            def _run_pass(
+                ms2_tol_p: float, ms2_shift_p: float, ms1_tol_p: float, ms1_shift_p: float,
+                sigma_sc_p: float, rt_lo_all: np.ndarray, rt_hi_all: np.ndarray, top_p: int,
+                raw_pick_mix: float = 0.25, do_xby: bool = True, run_nnls: bool = False,
+                pred_rt_all: np.ndarray | None = None, rt_sigma_p: float = 0.0,
+                min_frag_hits: int = 3, ms1_sig_p: float = 5.0, ms2_sig_p: float = 2.0, promise: ext.Promise | None = None,
+            ) -> dict[str, np.ndarray]:
+                off_use, ids_use, window = strip_prec_off, strip_prec_ids, None
+                if cells is not None and mob is not None:
+                    window = mob.window()
+                    off_use, ids_use = whole_pairs(*cells.assign(own_mz_all, window), library.pair_id, n_pairs_u)
+                if ids_use.size == 0 or not strips:
+                    return {}
+                sb_use = seq_buf_all if do_xby else empty_bytes
+                so_use = seq_off_all if do_xby else empty_i32
+                ux_use = use_xby_all if do_xby else np.empty(0, dtype=np.uint8)
+                prt_use = np.ascontiguousarray(pred_rt_all, dtype=np.float32) if pred_rt_all is not None else empty_f32
+                fi_use = lib_fint_c
+                h = ext.score_dia_all_strips_packed(
+                    run_idx_cpp, off_use, ids_use,
+                    lib_pmz_c, lib_z_c,
+                    np.ascontiguousarray(rt_lo_all, dtype=np.float32),
+                    np.ascontiguousarray(rt_hi_all, dtype=np.float32),
+                    lib_foff_c, lib_fmz_c, fi_use,
+                    ms2_tol_p, ms2_shift_p, ms1_tol_p, ms1_shift_p,
+                    sigma_sc_p, top_p, n_threads, raw_pick_mix,
+                    lib_pid_c, sb_use, so_use, ux_use, run_nnls,
+                    prt_use, rt_sigma_p, min_frag_hits, ms1_sig_p, ms2_sig_p,
+                    *(_mobility_arguments(mob, window, library.n_prec)), promise=promise,
+                )
+                if cells is not None and window is None and h["prec_idx"].size > 0:
+                    h = one_list_per_entry(h, top_p)
+                return h if h["prec_idx"].size > 0 else {}
 
-        def _update_cal(h_c: dict[str, np.ndarray], anch_c: np.ndarray, sig_used: float, prev_ms2_shift: float, prev_ms1_shift: float, tol_used: float, latch_wide: bool = True) -> None:
-            nonlocal ms2_shift, ms2_sig, ms2_sig_wide, ms2_tol, ms1_shift, ms1_sig, ms1_tol, sigma_sc, rt_mod
-            fp = h_c["frag_med_ppm"][anch_c].astype(np.float64)
-            fp = fp[np.isfinite(fp)]
-            if fp.size >= 15:
-                d_shift = float(np.median(fp))
-                ms2_shift = float(np.clip(prev_ms2_shift + d_shift, -50.0, 50.0))
-                fm_ind = h_c["frag_mad_ppm"][anch_c].astype(np.float64)
-                fm_ind = fm_ind[np.isfinite(fm_ind) & (fm_ind > 0.0)]
-                sig_ind = float(np.median(fm_ind)) if fm_ind.size >= 15 else robust_mad(fp - d_shift, floor=2.0)
-                if latch_wide and tol_used >= 20.0 and fp.size >= 40:
-                    ms2_sig_wide = max(ms2_sig_wide, sig_ind)
-                ms2_sig = max(1.8, sig_ind, ms2_sig_wide)
-                crowd = ms2_lambda_ppm if mob is None else ms2_lambda_ppm * mob.share_seen(sampled_mobility)
-                _tau_s = 2.0 * math.sqrt(max(0.0, (0.375 / max(1e-12, ms2_sig * crowd)) ** 0.4 - 1.0))
-                ms2_tol = float(np.clip(_tau_s * ms2_sig, 8.5, 35.0))
-            mp = h_c["ms1_ppm"][anch_c].astype(np.float64)
-            mp = mp[np.isfinite(mp) & (h_c["ms1_area"][anch_c] > 0.0)]
-            if mp.size >= 15:
-                d_m1 = float(np.median(mp))
-                ms1_shift = float(np.clip(prev_ms1_shift + d_m1, -50.0, 50.0))
-                ms1_sig = robust_mad(mp - d_m1, floor=0.8)
-                ms1_tol = float(np.clip(5.0 * ms1_sig, 5.0, 25.0))
-            fw = h_c["fwhm_scans"][anch_c].astype(np.float64)
-            fw = fw[np.isfinite(fw) & (fw > 0.0)]
-            if fw.size >= 15:
-                # Deconvolve sqrt-intensity matched-filter broadening (sig_sq = sqrt(2) * sig_lin)
-                sig_sm_sq = float(np.median(fw)) / 2.35482
-                sig_true_sq = float(np.sqrt(max(1.0, sig_sm_sq * sig_sm_sq - 1.6 * sig_used * sig_used)))
-                sigma_sc = float(np.clip(sig_true_sq / 1.4142135623730951, 1.0, 12.0))
-            apids = library.pair_id[h_c["prec_idx"][anch_c]]
-            rt_new = _fit_dia_rt_model(pair_irt[apids], h_c["rt_apex"][anch_c].astype(np.float64), rt_min_v, rt_max_v, pair_rt_feats[apids], cycle)
-            if rt_new.valid:
-                rt_mod = rt_new
+            # Progressive multi-round Pass-1 calibration (30k -> 70k -> 110k pair-symmetric subsets,
+            # fast 2-fold OOF IRLS anchor selection, shift-invariant Round 0, iterative tolerance tightening)
+            n_pairs_lib = max(1, n_pairs_u)
+            ms2_shift, ms2_sig, ms2_sig_wide, ms2_tol = 0.0, 2.5, 0.0, 20.0
+            ms1_shift, ms1_sig, ms1_tol = 0.0, 5.0, 15.0
+            sigma_sc = 1.8
+            cycle = float(np.median([np.median(np.diff(rts[w_sc])) for _, _, w_sc, _ in strips if w_sc.size > 1] or [0.05]))
+            rt_mod = _fit_dia_rt_model(np.array([]), np.array([]), rt_min_v, rt_max_v, finest=cycle)
+            n_anch = 0
+            cal_rounds_info: list[int] = []
+            cal_seed_info: list[dict] = []
+            pass2_seed_info: dict = {}
 
-        cal_schedule = (
-            (30000, 30.0, 25.0, 1.5, 7.0, True),
-            (70000, 30.0, 25.0, 1.5, 7.0, False),
-            (110000, 16.0, 10.0, 1.8, 5.5, False),
-        )
-        # What the direct search found, target or decoy, calibrates best; without one, evenly spaced pairs do.
-        _direct_r = None if library.direct is None else library.direct.get(run_fp)
-        cal_rank = _direct_r.pair_rank(library.pair_id, n_pairs_u) if _direct_r is not None else None
-        if _direct_r is not None and _direct_r.sure.size >= 20:
-            # Strictly 3-fold OOF Round-0 RT model by peptide family so no target family's own direct minute scores that family.
-            seen = library.pair_id[_direct_r.sure]
-            pf_all = _family_folds(pair_cv_gid, 3)
-            pf_seen = pf_all[seen]
-            f_mods = [
-                _fit_dia_rt_model(pair_irt[seen[pf_seen != f]], _direct_r.sure_minute[pf_seen != f], rt_min_v, rt_max_v, pair_rt_feats[seen[pf_seen != f]], cycle)
-                for f in range(3)
-            ]
-            if all(fm.valid for fm in f_mods):
-                class _OOFDiaRTModel:
-                    valid = True
-                    sigma_rt = float(np.median([fm.sigma_rt for fm in f_mods]))
-                    def predict_pairs(self, irt_arr, rt_feats_arr, indices=None, n_threads=1):
-                        out_p = np.empty(len(irt_arr), dtype=np.float64)
-                        if indices is None:
+            def _update_cal(h_c: dict[str, np.ndarray], anch_c: np.ndarray, sig_used: float, prev_ms2_shift: float, prev_ms1_shift: float, tol_used: float, latch_wide: bool = True) -> None:
+                nonlocal ms2_shift, ms2_sig, ms2_sig_wide, ms2_tol, ms1_shift, ms1_sig, ms1_tol, sigma_sc, rt_mod
+                fp = h_c["frag_med_ppm"][anch_c].astype(np.float64)
+                fp = fp[np.isfinite(fp)]
+                if fp.size >= 15:
+                    d_shift = float(np.median(fp))
+                    ms2_shift = float(np.clip(prev_ms2_shift + d_shift, -50.0, 50.0))
+                    fm_ind = h_c["frag_mad_ppm"][anch_c].astype(np.float64)
+                    fm_ind = fm_ind[np.isfinite(fm_ind) & (fm_ind > 0.0)]
+                    sig_ind = float(np.median(fm_ind)) if fm_ind.size >= 15 else robust_mad(fp - d_shift, floor=2.0)
+                    if latch_wide and tol_used >= 20.0 and fp.size >= 40:
+                        ms2_sig_wide = max(ms2_sig_wide, sig_ind)
+                    ms2_sig = max(1.8, sig_ind, ms2_sig_wide)
+                    crowd = ms2_lambda_ppm if mob is None else ms2_lambda_ppm * mob.share_seen(sampled_mobility)
+                    _tau_s = 2.0 * math.sqrt(max(0.0, (0.375 / max(1e-12, ms2_sig * crowd)) ** 0.4 - 1.0))
+                    ms2_tol = float(np.clip(_tau_s * ms2_sig, 8.5, 35.0))
+                mp = h_c["ms1_ppm"][anch_c].astype(np.float64)
+                mp = mp[np.isfinite(mp) & (h_c["ms1_area"][anch_c] > 0.0)]
+                if mp.size >= 15:
+                    d_m1 = float(np.median(mp))
+                    ms1_shift = float(np.clip(prev_ms1_shift + d_m1, -50.0, 50.0))
+                    ms1_sig = robust_mad(mp - d_m1, floor=0.8)
+                    ms1_tol = float(np.clip(5.0 * ms1_sig, 5.0, 25.0))
+                fw = h_c["fwhm_scans"][anch_c].astype(np.float64)
+                fw = fw[np.isfinite(fw) & (fw > 0.0)]
+                if fw.size >= 15:
+                    # Deconvolve sqrt-intensity matched-filter broadening (sig_sq = sqrt(2) * sig_lin)
+                    sig_sm_sq = float(np.median(fw)) / 2.35482
+                    sig_true_sq = float(np.sqrt(max(1.0, sig_sm_sq * sig_sm_sq - 1.6 * sig_used * sig_used)))
+                    sigma_sc = float(np.clip(sig_true_sq / 1.4142135623730951, 1.0, 12.0))
+                apids = library.pair_id[h_c["prec_idx"][anch_c]]
+                rt_new = _fit_dia_rt_model(pair_irt[apids], h_c["rt_apex"][anch_c].astype(np.float64), rt_min_v, rt_max_v, pair_rt_feats[apids], cycle)
+                if rt_new.valid:
+                    rt_mod = rt_new
+
+            cal_schedule = (
+                (30000, 30.0, 25.0, 1.5, 7.0, True),
+                (70000, 30.0, 25.0, 1.5, 7.0, False),
+                (110000, 16.0, 10.0, 1.8, 5.5, False),
+            )
+            # What the direct search found, target or decoy, calibrates best; without one, evenly spaced pairs do.
+            _direct_r = None if library.direct is None else library.direct.get(run_fp)
+            cal_rank = _direct_r.pair_rank(library.pair_id, n_pairs_u) if _direct_r is not None else None
+            if _direct_r is not None and _direct_r.sure.size >= 20:
+                # Strictly 3-fold OOF Round-0 RT model by peptide family so no target family's own direct minute scores that family.
+                seen = library.pair_id[_direct_r.sure]
+                pf_all = _family_folds(pair_cv_gid, 3)
+                pf_seen = pf_all[seen]
+                f_mods = [
+                    _fit_dia_rt_model(pair_irt[seen[pf_seen != f]], _direct_r.sure_minute[pf_seen != f], rt_min_v, rt_max_v, pair_rt_feats[seen[pf_seen != f]], cycle)
+                    for f in range(3)
+                ]
+                if all(fm.valid for fm in f_mods):
+                    class _OOFDiaRTModel:
+                        valid = True
+                        sigma_rt = float(np.median([fm.sigma_rt for fm in f_mods]))
+                        def predict_pairs(self, irt_arr, rt_feats_arr, indices=None, n_threads=1):
+                            out_p = np.empty(len(irt_arr), dtype=np.float64)
+                            if indices is None:
+                                pf_sub = pf_all[library.pair_id] if (has_distinct_decoy_irt and len(irt_arr) == library.pair_id.size) else pf_all
+                            else:
+                                pf_sub = pf_all[library.pair_id[indices]] if has_distinct_decoy_irt else pf_all[indices]
+                            for f, fm in enumerate(f_mods):
+                                mk = pf_sub == f
+                                if mk.any():
+                                    sub_idx = np.flatnonzero(mk).astype(np.int64) if indices is None else np.asarray(indices[mk], dtype=np.int64)
+                                    out_p[mk] = fm.predict_pairs(irt_arr[mk], rt_feats_arr, indices=sub_idx, n_threads=n_threads)
+                            return out_p
+                        def window_pairs(self, irt_arr, rt_feats_arr, n_sigma=5.0, n_threads=1, peak=0.0):
+                            pred = self.predict_pairs(irt_arr, rt_feats_arr, n_threads=n_threads)
                             pf_sub = pf_all[library.pair_id] if (has_distinct_decoy_irt and len(irt_arr) == library.pair_id.size) else pf_all
-                        else:
-                            pf_sub = pf_all[library.pair_id[indices]] if has_distinct_decoy_irt else pf_all[indices]
-                        for f, fm in enumerate(f_mods):
-                            mk = pf_sub == f
-                            if mk.any():
-                                sub_idx = np.flatnonzero(mk).astype(np.int64) if indices is None else np.asarray(indices[mk], dtype=np.int64)
-                                out_p[mk] = fm.predict_pairs(irt_arr[mk], rt_feats_arr, indices=sub_idx, n_threads=n_threads)
-                        return out_p
-                    def window_pairs(self, irt_arr, rt_feats_arr, n_sigma=5.0, n_threads=1, peak=0.0):
-                        pred = self.predict_pairs(irt_arr, rt_feats_arr, n_threads=n_threads)
-                        pf_sub = pf_all[library.pair_id] if (has_distinct_decoy_irt and len(irt_arr) == library.pair_id.size) else pf_all
-                        lo_p = np.empty(len(irt_arr), dtype=np.float32)
-                        hi_p = np.empty(len(irt_arr), dtype=np.float32)
-                        for f, fm in enumerate(f_mods):
-                            mk = pf_sub == f
-                            if mk.any():
-                                half = max(n_sigma * peak, n_sigma * fm.sigma_rt, fm.tail_half_min)
-                                lo_p[mk] = np.clip(pred[mk] - half, fm.base.rt_min, fm.base.rt_max).astype(np.float32)
-                                hi_p[mk] = np.clip(pred[mk] + half, fm.base.rt_min, fm.base.rt_max).astype(np.float32)
-                        return lo_p, hi_p
-                rt_mod = _OOFDiaRTModel()
-        for c_rd, (n_cal_tgt, def_ms2, def_ms1, def_sig, n_sig_rt, sh_inv) in enumerate(cal_schedule):
-            if c_rd == 2 and n_anch >= 1000:
-                break
-            if n_pairs_u == 0:
-                break
-            cal_stride = max(1, n_pairs_lib // n_cal_tgt)
-            cal_mask = (library.pair_id % cal_stride) == 0 if cal_rank is None else cal_rank[library.pair_id] < n_cal_tgt
-            use_rt_win = (n_sig_rt > 0.0 and rt_mod.valid)
-            if use_rt_win:
-                if has_distinct_decoy_irt:
-                    rlo_all_c, rhi_all_c = rt_mod.window_pairs(library.irt, prec_rt_feats, n_sigma=n_sig_rt, peak=math.sqrt(2.0) * sigma_sc * cycle)
-                    rlo_c = np.where(cal_mask, rlo_all_c, rt_max_v + 1.0).astype(np.float32)
-                    rhi_c = np.where(cal_mask, rhi_all_c, rt_min_v - 1.0).astype(np.float32)
-                    del rlo_all_c, rhi_all_c
+                            lo_p = np.empty(len(irt_arr), dtype=np.float32)
+                            hi_p = np.empty(len(irt_arr), dtype=np.float32)
+                            for f, fm in enumerate(f_mods):
+                                mk = pf_sub == f
+                                if mk.any():
+                                    half = max(n_sigma * peak, n_sigma * fm.sigma_rt, fm.tail_half_min)
+                                    lo_p[mk] = np.clip(pred[mk] - half, fm.base.rt_min, fm.base.rt_max).astype(np.float32)
+                                    hi_p[mk] = np.clip(pred[mk] + half, fm.base.rt_min, fm.base.rt_max).astype(np.float32)
+                            return lo_p, hi_p
+                    rt_mod = _OOFDiaRTModel()
+            for c_rd, (n_cal_tgt, def_ms2, def_ms1, def_sig, n_sig_rt, sh_inv) in enumerate(cal_schedule):
+                if c_rd == 2 and n_anch >= 1000:
+                    break
+                if n_pairs_u == 0:
+                    break
+                cal_stride = max(1, n_pairs_lib // n_cal_tgt)
+                cal_mask = (library.pair_id % cal_stride) == 0 if cal_rank is None else cal_rank[library.pair_id] < n_cal_tgt
+                use_rt_win = (n_sig_rt > 0.0 and rt_mod.valid)
+                if use_rt_win:
+                    if has_distinct_decoy_irt:
+                        rlo_all_c, rhi_all_c = rt_mod.window_pairs(library.irt, prec_rt_feats, n_sigma=n_sig_rt, peak=math.sqrt(2.0) * sigma_sc * cycle)
+                        rlo_c = np.where(cal_mask, rlo_all_c, rt_max_v + 1.0).astype(np.float32)
+                        rhi_c = np.where(cal_mask, rhi_all_c, rt_min_v - 1.0).astype(np.float32)
+                        del rlo_all_c, rhi_all_c
+                    else:
+                        p_rlo_c, p_rhi_c = rt_mod.window_pairs(pair_irt, pair_rt_feats, n_sigma=n_sig_rt, peak=math.sqrt(2.0) * sigma_sc * cycle)
+                        rlo_c = np.where(cal_mask, p_rlo_c[library.pair_id], rt_max_v + 1.0).astype(np.float32)
+                        rhi_c = np.where(cal_mask, p_rhi_c[library.pair_id], rt_min_v - 1.0).astype(np.float32)
+                        del p_rlo_c, p_rhi_c
                 else:
-                    p_rlo_c, p_rhi_c = rt_mod.window_pairs(pair_irt, pair_rt_feats, n_sigma=n_sig_rt, peak=math.sqrt(2.0) * sigma_sc * cycle)
-                    rlo_c = np.where(cal_mask, p_rlo_c[library.pair_id], rt_max_v + 1.0).astype(np.float32)
-                    rhi_c = np.where(cal_mask, p_rhi_c[library.pair_id], rt_min_v - 1.0).astype(np.float32)
-                    del p_rlo_c, p_rhi_c
-            else:
-                rlo_c = np.where(cal_mask, rt_min_v, rt_max_v + 1.0).astype(np.float32)
-                rhi_c = np.where(cal_mask, rt_max_v, rt_min_v - 1.0).astype(np.float32)
-            if c_rd == 0:
-                t_m2, s_m2, t_m1, s_m1, sig_u, ms1_su = def_ms2, 0.0, def_ms1, 0.0, def_sig, 5.0
-            elif n_anch >= 20:
-                t_m2 = float(np.clip(ms2_tol, 8.5, 35.0))
-                s_m2 = ms2_shift
-                t_m1 = float(np.clip(ms1_tol * (1.15 if c_rd == 1 else 1.0), 5.0, 25.0))
-                s_m1 = ms1_shift
-                sig_u = sigma_sc
-                ms1_su = ms1_sig
-            else:
-                t_m2, s_m2, t_m1, s_m1, sig_u, ms1_su = def_ms2, 0.0, def_ms1, 0.0, def_sig, 5.0
-            hc = _run_pass(t_m2, s_m2, t_m1, s_m1, sig_u, rlo_c, rhi_c, 1 if use_rt_win else 3,
-                           raw_pick_mix=0.25, do_xby=False, run_nnls=False, ms1_sig_p=ms1_su)
-            del cal_mask, rlo_c, rhi_c
-            if not hc:
-                cal_rounds_info.append(0)
-                continue
-            pidx_c1 = hc["prec_idx"].astype(np.int64)
-            ist_c1 = library.decoy_rank[pidx_c1] == 0
-            pid_c1 = library.pair_id[pidx_c1].astype(np.int64)
-            rt_z_c1 = None
-            if rt_mod.valid:
-                if has_distinct_decoy_irt:
-                    up_c, inv_c = np.unique(pidx_c1, return_inverse=True)
-                    pr_c = rt_mod.predict_pairs(library.irt[up_c], prec_rt_feats, indices=up_c)
+                    rlo_c = np.where(cal_mask, rt_min_v, rt_max_v + 1.0).astype(np.float32)
+                    rhi_c = np.where(cal_mask, rt_max_v, rt_min_v - 1.0).astype(np.float32)
+                if c_rd == 0:
+                    t_m2, s_m2, t_m1, s_m1, sig_u, ms1_su = def_ms2, 0.0, def_ms1, 0.0, def_sig, 5.0
+                elif n_anch >= 20:
+                    t_m2 = float(np.clip(ms2_tol, 8.5, 35.0))
+                    s_m2 = ms2_shift
+                    t_m1 = float(np.clip(ms1_tol * (1.15 if c_rd == 1 else 1.0), 5.0, 25.0))
+                    s_m1 = ms1_shift
+                    sig_u = sigma_sc
+                    ms1_su = ms1_sig
                 else:
-                    up_c, inv_c = np.unique(pid_c1, return_inverse=True)
-                    pr_c = rt_mod.predict_pairs(pair_irt[up_c], pair_rt_feats, indices=up_c)
-                rt_z_c1 = np.abs(hc["rt_apex"].astype(np.float64) - pr_c[inv_c]) / rt_mod.sigma_rt
-                del pr_c, inv_c, up_c
-            _slog: dict = {}
-            anch_c = _fast_pass1_oof_anchors(hc, feat_names, ist_c1, pid_c1, pidx_c1, m, n_threads,
-                                             rt_z1=rt_z_c1, shift_invariant=(sh_inv or n_anch < 20), seed_log=_slog)
-            cal_seed_info.append(_slog)
-            na_c = int(anch_c.sum())
-            cal_rounds_info.append(na_c)
-            if na_c >= 20:
-                n_anch = na_c
-                if mob is not None:
-                    mob.learn(pidx_c1[anch_c], hc["mobility"][anch_c])
-                _update_cal(hc, anch_c, sig_u, s_m2, s_m1, t_m2, latch_wide=(c_rd > 0))
-            del hc
-            del anch_c, pidx_c1, pid_c1, ist_c1, rt_z_c1
-        gc.collect()
-        ext.give_back_memory()
-
-        # Pass 2: calibrated RT window, complementary b/y scoring, & RT-adjusted chimeric NNLS + competition (top 3 peaks)
-        if n_pairs_u > 0:
-            if has_distinct_decoy_irt:
-                rt_lo_2, rt_hi_2 = rt_mod.window_pairs(library.irt, prec_rt_feats, n_sigma=5.0, n_threads=n_threads, peak=math.sqrt(2.0) * sigma_sc * cycle)
+                    t_m2, s_m2, t_m1, s_m1, sig_u, ms1_su = def_ms2, 0.0, def_ms1, 0.0, def_sig, 5.0
+                hc = _run_pass(t_m2, s_m2, t_m1, s_m1, sig_u, rlo_c, rhi_c, 1 if use_rt_win else 3,
+                               raw_pick_mix=0.25, do_xby=False, run_nnls=False, ms1_sig_p=ms1_su)
+                del cal_mask, rlo_c, rhi_c
+                if not hc:
+                    cal_rounds_info.append(0)
+                    continue
+                pidx_c1 = hc["prec_idx"].astype(np.int64)
+                ist_c1 = library.decoy_rank[pidx_c1] == 0
+                pid_c1 = library.pair_id[pidx_c1].astype(np.int64)
+                rt_z_c1 = None
                 if rt_mod.valid:
-                    pred_rt_2 = rt_mod.predict_pairs(library.irt, prec_rt_feats, n_threads=n_threads).astype(np.float32)
-                    rt_sig_2 = float(rt_mod.sigma_rt)
+                    if has_distinct_decoy_irt:
+                        up_c, inv_c = np.unique(pidx_c1, return_inverse=True)
+                        pr_c = rt_mod.predict_pairs(library.irt[up_c], prec_rt_feats, indices=up_c)
+                    else:
+                        up_c, inv_c = np.unique(pid_c1, return_inverse=True)
+                        pr_c = rt_mod.predict_pairs(pair_irt[up_c], pair_rt_feats, indices=up_c)
+                    rt_z_c1 = np.abs(hc["rt_apex"].astype(np.float64) - pr_c[inv_c]) / rt_mod.sigma_rt
+                    del pr_c, inv_c, up_c
+                _slog: dict = {}
+                anch_c = _fast_pass1_oof_anchors(hc, feat_names, ist_c1, pid_c1, pidx_c1, m, n_threads,
+                                                 rt_z1=rt_z_c1, shift_invariant=(sh_inv or n_anch < 20), seed_log=_slog)
+                cal_seed_info.append(_slog)
+                na_c = int(anch_c.sum())
+                cal_rounds_info.append(na_c)
+                if na_c >= 20:
+                    n_anch = na_c
+                    if mob is not None:
+                        mob.learn(pidx_c1[anch_c], hc["mobility"][anch_c])
+                    _update_cal(hc, anch_c, sig_u, s_m2, s_m1, t_m2, latch_wide=(c_rd > 0))
+                del hc
+                del anch_c, pidx_c1, pid_c1, ist_c1, rt_z_c1
+            gc.collect()
+            ext.give_back_memory()
+
+            # Pass 2: calibrated RT window, complementary b/y scoring, & RT-adjusted chimeric NNLS + competition (top 3 peaks)
+            if n_pairs_u > 0:
+                if has_distinct_decoy_irt:
+                    rt_lo_2, rt_hi_2 = rt_mod.window_pairs(library.irt, prec_rt_feats, n_sigma=5.0, n_threads=n_threads, peak=math.sqrt(2.0) * sigma_sc * cycle)
+                    if rt_mod.valid:
+                        pred_rt_2 = rt_mod.predict_pairs(library.irt, prec_rt_feats, n_threads=n_threads).astype(np.float32)
+                        rt_sig_2 = float(rt_mod.sigma_rt)
+                    else:
+                        pred_rt_2 = None
+                        rt_sig_2 = 0.0
                 else:
-                    pred_rt_2 = None
-                    rt_sig_2 = 0.0
+                    p_rlo, p_rhi = rt_mod.window_pairs(pair_irt, pair_rt_feats, n_sigma=5.0, peak=math.sqrt(2.0) * sigma_sc * cycle)
+                    rt_lo_2 = p_rlo[library.pair_id]
+                    rt_hi_2 = p_rhi[library.pair_id]
+                    del p_rlo, p_rhi
+                    if rt_mod.valid:
+                        p_pred = rt_mod.predict_pairs(pair_irt, pair_rt_feats).astype(np.float32)
+                        pred_rt_2 = p_pred[library.pair_id]
+                        del p_pred
+                        rt_sig_2 = float(rt_mod.sigma_rt)
+                    else:
+                        pred_rt_2 = None
+                        rt_sig_2 = 0.0
             else:
-                p_rlo, p_rhi = rt_mod.window_pairs(pair_irt, pair_rt_feats, n_sigma=5.0, peak=math.sqrt(2.0) * sigma_sc * cycle)
-                rt_lo_2 = p_rlo[library.pair_id]
-                rt_hi_2 = p_rhi[library.pair_id]
-                del p_rlo, p_rhi
-                if rt_mod.valid:
-                    p_pred = rt_mod.predict_pairs(pair_irt, pair_rt_feats).astype(np.float32)
-                    pred_rt_2 = p_pred[library.pair_id]
-                    del p_pred
-                    rt_sig_2 = float(rt_mod.sigma_rt)
+                rt_lo_2 = empty_f32
+                rt_hi_2 = empty_f32
+                pred_rt_2 = None
+                rt_sig_2 = 0.0
+
+            def extract(lo: np.ndarray, hi: np.ndarray, top_p: int, run_nnls: bool, promise: ext.Promise | None) -> dict[str, np.ndarray]:
+                """Candidate peaks of all precursors between their minutes `lo` and `hi`, with everything that the calibration has taught."""
+                return _run_pass(ms2_tol, ms2_shift, ms1_tol, ms1_shift, sigma_sc, lo, hi, top_p, raw_pick_mix=0.25, do_xby=True, run_nnls=run_nnls,
+                                 pred_rt_all=pred_rt_2, rt_sigma_p=rt_sig_2, ms1_sig_p=ms1_sig, ms2_sig_p=ms2_sig, promise=promise)
+
+            def judge_peaks(h: dict[str, np.ndarray], fold_train_out: list[tuple[np.ndarray, np.ndarray]] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any], np.ndarray, np.ndarray]:
+                """The best candidate of every precursor in `h` (see `_dia_group_cv_rescore_and_pick`), the first score of all candidates and their gaps."""
+                at, x = h["prec_idx"], h["X_base"]
+                pair, entity = library.pair_id[at].astype(np.int64), at.astype(np.int64)
+                minute, width = h["rt_apex"].astype(np.float64), h["fwhm_scans"].astype(np.float64)
+                first = h["rank_score"].astype(np.float64, copy=False)
+                together = x[:, feat_names.index("lib_cos_coel")].astype(np.float64) * x[:, feat_names.index("coel_p_wmean")].astype(np.float64)
+                if pred_rt_2 is not None:
+                    late = 1.027660372822083 * np.abs(minute - pred_rt_2[at].astype(np.float64)) / rt_sig_2
+                    together -= (robust_mad(together, floor=1e-4) / robust_mad(first, floor=0.1)) * late
+                    first = first - late
+                gap = _delta_rank_peak_contiguous(first, entity)
+                return (*_dia_group_cv_rescore_and_pick(
+                    x, gap, feat_names, h["is_staggered"].astype(bool), first, library.decoy_rank[at] == 0, pair, entity, h["peak_rank"], minute, width,
+                    library.irt if has_distinct_decoy_irt else pair_irt,
+                    prec_rt_feats if has_distinct_decoy_irt and prec_rt_feats is not None else pair_rt_feats,
+                    (rt_min_v, rt_max_v, cycle), rt_mod, float(sigma_sc * 1.4142135623730951 * 2.35482), m, n_threads,
+                    cv_group_id=pair_cv_gid[pair], rt_key=entity if has_distinct_decoy_irt else None, contiguous_entities=True,
+                    alt_base_score=together, alt_delta_rank_peak=_delta_rank_peak_contiguous(together, entity),
+                    more=_side_by_side(None if _direct_r is None else _direct_r.columns(at, minute, width * cycle), None if mob is None else mob.evidence(at, h["mobility"])),
+                    fold_train_out=fold_train_out,
+                ), first, gap)
+
+            def pilot() -> tuple[ext.Promise | None, int]:
+                """Which candidates are worth keeping, and how many of a precursor are worth a look, learned strictly fold-isolated from a part of the peptide families."""
+                with np.errstate(over="ignore"):
+                    lot = (pair_cv_gid * np.uint64(0xBF58476D1CE4E5B9)) >> np.uint64(44)
+                mine = (lot < np.uint64(math.ceil(2.0 ** 20 * min(1.0, _PILOT_PAIRS / n_pairs_u))))[library.pair_id]
+                h = extract(np.where(mine, rt_lo_2, np.float32(rt_max_v + 1.0)), np.where(mine, rt_hi_2, np.float32(rt_min_v - 1.0)), _PILOT_PEAKS, False, None)
+                if not h:
+                    return None, 3
+                fold_train: list[tuple[np.ndarray, np.ndarray]] = []
+                best, score, _, told, *_ = judge_peaks(h, fold_train_out=fold_train)
+                if not told["used_rescoring"] or len(fold_train) != 3:
+                    return None, 3
+                pair = library.pair_id[h["prec_idx"]]
+                is_t = library.decoy_rank[h["prec_idx"][best]] == 0
+                q, won = _fast_mk_qvalues(score, is_t, pair[best].astype(np.int64), m, n_pairs_u)
+                fold = _family_folds(pair_cv_gid, 3)
+                right = best[won & is_t & (q <= 0.01)]
+                if right.size == 0:
+                    return None, 3
+                within = np.cumsum(np.bincount(h["peak_rank"][right], minlength=_PILOT_PEAKS))
+                return (
+                    learn_promise(
+                        h["X_base"], np.array([look_of(c) for c in feat_names]), right, best[~is_t],
+                        fold[pair], fold[library.pair_id].astype(np.uint8), _GIVEN_UP[0], n_threads,
+                        per_fold=fold_train,
+                    ),
+                    max(3, 1 + int(np.searchsorted(within, (1.0 - _BEYOND) * within[-1]))),       # its right peaks are the clear ones, which are first more often
+                )
+
+            t_p2 = time.perf_counter()
+            promise, n_candidates = pilot() if n_pairs_u > 0 else (None, 3)
+            gc.collect()
+            ext.give_back_memory()
+            t_pilot = time.perf_counter() - t_p2
+            h2 = extract(rt_lo_2, rt_hi_2, n_candidates, True, promise)
+            t_extract = time.perf_counter() - t_p2
+            searched_r = np.full(n_pairs_u, cells is not None)
+            searched_r[library.pair_id[strip_prec_ids]] = True
+            del rt_lo_2, rt_hi_2, run_idx_cpp, strip_prec_ids
+
+            strip_dts = [float(np.median(np.diff(rts[w_sc]))) for _, _, w_sc, _ in strips if w_sc.size > 1]
+            strip_dts = [d for d in strip_dts if d > 0.0]
+            med_dt_r = float(np.median(strip_dts)) if strip_dts else 0.05
+            rt_tol_comp_r = max(0.05, 1.5 * max(0.02, sigma_sc * med_dt_r))
+            n_peaks_r = int(h2["prec_idx"].size) if h2 else 0
+            win_part_r: dict[str, np.ndarray] | None = None
+            rdiag_r: dict[str, Any] | None = None
+            if h2 and n_peaks_r > 0:
+                pidx2 = h2["prec_idx"]
+                dr2 = library.decoy_rank[pidx2]
+                ist2 = dr2 == 0
+                rt2 = h2["rt_apex"].astype(np.float64)
+                fw2 = h2["fwhm_scans"].astype(np.float64)
+                pass2_seed_info = {"mode": "dual_union_infold"}
+                chosen_r, sc_r, rtz_r, rdiag_r, base_s2, drp2 = judge_peaks(h2)
+                if library.displaced is not None and library.stratum is not None and _direct_r is not None:
+                    won = pidx2[chosen_r]
+                    sc_r = look_again_at_modified(
+                        sc_r, ist2[chosen_r], library.stratum[won], pair_cv_gid[library.pair_id[won]], np.where(library.displaced[won], 0, dr2[chosen_r]), rt2[chosen_r], rtz_r,
+                        library.charge[won], seq_off_all[won + 1] - seq_off_all[won],
+                        np.column_stack([
+                            own_ion_columns(library, won, h2["frag_areas"][chosen_r]), _direct_r.columns(won, rt2[chosen_r], fw2[chosen_r] * cycle),
+                            h2["X_base"][np.ix_(chosen_r, [j for j, c in enumerate(feat_names) if "ms1" in c])],
+                        ]), n_threads,
+                    )
+                pidx_ch = pidx2[chosen_r]
+                sc_r = _compete_dia_fragments(
+                    sc_r, pidx_ch, library.pair_id[pidx_ch].astype(np.int32), dr2[chosen_r],
+                    np.zeros(chosen_r.size, dtype=np.int32),
+                    h2["rt_apex"][chosen_r], h2["frag_areas"][chosen_r],
+                    library, [float(ms2_tol)], [rt_tol_comp_r], [s_lo_arr],
+                    n_threads=n_threads,
+                    strip=(h2["strip"][chosen_r] if mob is not None else None),
+                    mobility=(h2["mobility"][chosen_r, 0] if mob is not None else None),
+                    run_mobility_tol=[np.inf if mob is None else 3.0 * math.sqrt(2.0) * mob.scatter],
+                )
+                sc_r = np.asarray(sc_r, dtype=np.float64)
+                # What has no chance is not carried on. Where a run has too little to learn from (a blank one, say), the scores are no odds, but what so many decoys outdo could not be called.
+                if rdiag_r["used_rescoring"]:
+                    q_r, won_r = _fast_mk_qvalues(sc_r, ist2[chosen_r], library.pair_id[pidx2[chosen_r]].astype(np.int64), m, n_pairs_u)
+                    least = least_worth(sc_r, sc_r, max(1, int((won_r & ist2[chosen_r] & (q_r <= 0.01)).sum())), _GIVEN_UP[1])
                 else:
-                    pred_rt_2 = None
-                    rt_sig_2 = 0.0
-        else:
-            rt_lo_2 = empty_f32
-            rt_hi_2 = empty_f32
-            pred_rt_2 = None
-            rt_sig_2 = 0.0
+                    least = -np.partition(-sc_r[~ist2[chosen_r]], _OUTDONE)[_OUTDONE] if int((~ist2[chosen_r]).sum()) > _OUTDONE else -np.inf
+                worth = np.flatnonzero(sc_r >= least)
+                chosen_r, sc_r, rtz_r = chosen_r[worth], sc_r[worth], rtz_r[worth]
+                del dr2, ist2, rt2, fw2
+                # Keep only the single winning peak per precursor for this run (frees rejected peaks immediately!)
+                if chosen_r.size > 0:
+                    win_part_r = _winner_rows(h2, chosen_r, r_i, rtz_r, base_s2[chosen_r], sc_r, drp2[chosen_r], mob is not None)
+                    strip_r = h2["strip"][chosen_r] if mob is not None else None
+                del h2, base_s2, drp2
+                del chosen_r, pidx2, sc_r, rtz_r
 
-        def extract(lo: np.ndarray, hi: np.ndarray, top_p: int, run_nnls: bool, promise: ext.Promise | None) -> dict[str, np.ndarray]:
-            """Candidate peaks of all precursors between their minutes `lo` and `hi`, with everything that the calibration has taught."""
-            return _run_pass(ms2_tol, ms2_shift, ms1_tol, ms1_shift, sigma_sc, lo, hi, top_p, raw_pick_mix=0.25, do_xby=True, run_nnls=run_nnls,
-                             pred_rt_all=pred_rt_2, rt_sigma_p=rt_sig_2, ms1_sig_p=ms1_sig, ms2_sig_p=ms2_sig, promise=promise)
+            elapsed_r = time.perf_counter() - tr0
+            cal_entry = {
+                "n_windows": len(strips),
+                "n_anchors": n_anch,
+                "cal_round_anchors": cal_rounds_info,
+                "pass1_seed_selection": cal_seed_info,
+                "pass2_seed_selection": pass2_seed_info,
+                "ms2_shift_ppm": round(ms2_shift, 3),
+                "ms2_sigma_ppm": round(ms2_sig, 3),
+                "ms2_tol_ppm": round(ms2_tol, 3),
+                "ms1_shift_ppm": round(ms1_shift, 3),
+                "ms1_tol_ppm": round(ms1_tol, 3),
+                "sigma_scans": round(sigma_sc, 3),
+                "mobility": None if mob is None else mob.info(),
+                "rt_sigma_min": round(float(rt_mod.sigma_rt), 4),
+                "rt_ridge_used": bool(rt_mod.beta is not None),
+                "rt_model_valid": bool(rt_mod.valid),
+                "n_peaks_pass2": n_peaks_r,
+                "pass2_extract_s": round(t_extract, 3),
+                "pilot_s": round(t_pilot, 3),
+                "least_evidence_kept": None if promise is None else [[round(b, 2) for b in judge] for judge in promise.least],
+                "n_candidates": n_candidates,
+                "n_precursors_kept": 0 if win_part_r is None else int(win_part_r["prec_idx"].size),
+                "wall_s": round(elapsed_r, 3),
+            }
+            meta_entry = {
+                "run_id": run_id,
+                "file": p.name,
+                "mode": "dia",
+                "n_spectra": n_spec_run,
+                "ms1_ppm_mad": float(ms1_sig),
+                "ms2_ppm_mad": float(ms2_sig),
+                "rt_fwhm_scans": float(sigma_sc * 2.35482),
+            }
+            raw_ptm_r: list[dict[str, Any]] = []
+            if pair_phos_info and win_part_r is not None:
+                wp_pidx = win_part_r["prec_idx"]
+                wp_pid = library.pair_id[wp_pidx].astype(np.int64)
+                wp_dr = library.decoy_rank[wp_pidx]
+                wp_ist = wp_dr == 0
+                wp_sc = win_part_r["score"]
+                wp_ap = win_part_r["apex_scan_idx"]
+                _st_r = library.stratum[wp_pidx] if library.stratum is not None else None
+                sq_init_r, _, _ = subgroup_calibrated_collapse_and_fdr(wp_sc, wp_ist, wp_pid, wp_pidx.astype(np.int64), m, _st_r)
+                wrong_r = match_error(wp_sc, wp_ist, m)
+                ms1_ppm_r = np.where(win_part_r["ms1_area"] > 0.0, win_part_r["ms1_ppm"].astype(np.float64), np.nan)
+                scan_nums_r = np.asarray(meta["scan_num"])
+                n_spec_r = int(run.n_spectra)
+                best_by_key: dict[tuple[Any, ...], tuple[float, str, dict[str, Any], int]] = {}
+                for j in np.flatnonzero(wp_ist).tolist():
+                    pi_v = int(wp_pidx[j])
+                    pid_v = int(wp_pid[j])
+                    pinfo = pair_phos_info.get(pid_v)
+                    if pinfo is None:
+                        continue
+                    s_ap = int(wp_ap[j])
+                    if s_ap < 0 or s_ap >= n_spec_r:
+                        continue
+                    kp, fp_l, fm_l, _ = pinfo
+                    seq_v = library.pep_seq[pi_v]
+                    z_v = int(library.charge[pi_v])
+                    ms_v = library.mod_seq[pi_v]
+                    sc_v = float(wp_sc[j])
+                    dkey = (s_ap, seq_v, z_v, kp, tuple(fp_l), tuple(round(x, 4) for x in fm_l))
+                    prev = best_by_key.get(dkey)
+                    if prev is not None and (prev[0] > sc_v or (prev[0] == sc_v and prev[1] <= ms_v)):
+                        continue
+                    req_j = {
+                        "run_id": run_id,
+                        "prec_idx": pi_v,
+                        "prec_mz": float(library.precursor_mz[pi_v]),
+                        "spec_idx": s_ap,
+                        "scan_num": int(scan_nums_r[s_ap]),
+                        "sequence": seq_v,
+                        "mod_sequence": ms_v,
+                        "proteins": library.proteins[pi_v],
+                        "is_target": True,
+                        "pair_id": pid_v,
+                        "decoy_rank": 0,
+                        "charge": z_v,
+                        "rt_apex": float(win_part_r["rt_apex"][j]),
+                        "k_phospho": kp,
+                        "fixed_var_pos": fp_l,
+                        "fixed_var_mass": fm_l,
+                        "base_score": float(win_part_r["base_score"][j]),
+                    }
+                    best_by_key[dkey] = (sc_v, ms_v, req_j, j)
+                if best_by_key:
+                    items_p = sorted(best_by_key.values(), key=lambda x: (x[2]["spec_idx"], x[2]["sequence"], x[2]["charge"], x[1]))
+                    reqs_d = [it[2] for it in items_p]
+                    at_d = np.array([it[3] for it in items_p], dtype=np.int64)
+                    # Chromatographic XIC co-elution weighting across calibrated apex window (isomer-blind!)
+                    _hw_ptm = max(2, min(5, int(math.ceil(2.0 * max(1.0, float(sigma_sc))))))
+                    _win_sc_l = [w_sc.astype(np.int32).tolist() for _, _, w_sc, _ in strips]
+                    _win_sc_sets = [set(ws) for ws in _win_sc_l]
+                    _req_widx: list[int] = []
+                    for _rq in reqs_d:
+                        _pmz_q = float(_rq["prec_mz"])
+                        _sp_q = int(_rq["spec_idx"])
+                        _w_best = -1
+                        _best_mid = 1e18
+                        for _wi_q, (_wlo_q, _whi_q, _, _) in enumerate(strips):
+                            if float(_wlo_q) <= _pmz_q <= float(_whi_q) and _sp_q in _win_sc_sets[_wi_q]:
+                                _d_mid = abs(_pmz_q - 0.5 * (float(_wlo_q) + float(_whi_q)))
+                                if _d_mid < _best_mid:
+                                    _best_mid = _d_mid
+                                    _w_best = _wi_q
+                        _req_widx.append(_w_best)
+                    _xic_run = ext.build_xic_filtered_dia_ptm_run(
+                        run,
+                        [int(r["spec_idx"]) for r in reqs_d],
+                        [str(r["sequence"]) for r in reqs_d],
+                        [int(r["charge"]) for r in reqs_d],
+                        [int(r["k_phospho"]) for r in reqs_d],
+                        [[int(x) for x in r["fixed_var_pos"]] for r in reqs_d],
+                        [[float(x) for x in r["fixed_var_mass"]] for r in reqs_d],
+                        _req_widx,
+                        _win_sc_l,
+                        float(ms2_tol), float(ms2_shift), int(_hw_ptm),
+                        bool(pala_req), bool(carbam_req), int(n_threads),
+                    )
+                    raw_ptm_r, cal_entry["sites"] = _place_dia_phosphates(
+                        _xic_run, reqs_d, wp_sc[at_d].astype(np.float64), sq_init_r[at_d] <= 0.01, wrong_r[at_d], pair_cv_gid[wp_pid[at_d]], ms1_ppm_r[at_d], float(ms1_tol),
+                        win_part_r["rt_apex"][at_d] / cycle, win_part_r["fwhm_scans"][at_d], ext.ResidueMasses(carbam_req), ext.FragmentTolerance(float(ms2_tol), 0.0015, float(ms2_shift), 0.0), pala_req, n_threads,
+                    )
+            by_peptide_r, prior_r, at_large_r = None, None, -math.inf
+            if win_part_r is not None:
+                # Shared-fragment competition already ran on the untruncated run scores right before Stage-2 pruning.
+                pair, rank, peptide, fits = of_rows(win_part_r["prec_idx"])
+                win_part_r["standing"] = win_part_r["score"]
+                if len(paths) >= 2:
+                    teach = slice(None) if fits is None else fits
+                    has_signal = bool(rdiag_r.get("used_rescoring", False)) or int(_mk_eb_positives(win_part_r["score"][teach], (rank == 0)[teach], pair[teach], m, n_pairs_u).size) >= 32
+                    odds = MatchOdds(win_part_r["score"][teach], (rank == 0)[teach], peptide[teach], space, m, True, n_threads) if has_signal else None
+                    prior_r = None if odds is None else odds.info
+                    # `standing` is comparable between runs: the log odds that a peak is right, before its proteins are asked. `ratio` is what the peak itself says.
+                    if odds is None or odds.log_odds is None:  # uncalibrated/blank run: keep OOF empirical log-ratio so valid sparse/clean runs stay ordered while blanks sit at -log(m*n_searched)
+                        prior_blank = -math.log(max(1.0, float(m) * float(max(1, space.n_searched))))
+                        st_r = _odds_without_a_law(win_part_r["score"], rank == 0, pair, space.n_searched, m)
+                        win_part_r["ratio"], win_part_r["standing"] = st_r - prior_blank, st_r
+                        at_large_r = prior_blank
+                    else:
+                        win_part_r["ratio"], by_peptide_r = odds(win_part_r["score"], peptide) - odds.log_odds[peptide], odds.log_odds.astype(np.float32)
+                        win_part_r["standing"] = win_part_r["ratio"] + odds.at_large
+                        at_large_r = float(odds.at_large)
+                del pair, rank, peptide, fits
+            if mob is not None:
+                mob.finish()
 
-        def judge_peaks(h: dict[str, np.ndarray], fold_train_out: list[tuple[np.ndarray, np.ndarray]] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any], np.ndarray, np.ndarray]:
-            """The best candidate of every precursor in `h` (see `_dia_group_cv_rescore_and_pick`), the first score of all candidates and their gaps."""
-            at, x = h["prec_idx"], h["X_base"]
-            pair, entity = library.pair_id[at].astype(np.int64), at.astype(np.int64)
-            minute, width = h["rt_apex"].astype(np.float64), h["fwhm_scans"].astype(np.float64)
-            first = h["rank_score"].astype(np.float64, copy=False)
-            together = x[:, feat_names.index("lib_cos_coel")].astype(np.float64) * x[:, feat_names.index("coel_p_wmean")].astype(np.float64)
-            if pred_rt_2 is not None:
-                late = 1.027660372822083 * np.abs(minute - pred_rt_2[at].astype(np.float64)) / rt_sig_2
-                together -= (robust_mad(together, floor=1e-4) / robust_mad(first, floor=0.1)) * late
-                first = first - late
-            gap = _delta_rank_peak_contiguous(first, entity)
-            return (*_dia_group_cv_rescore_and_pick(
-                x, gap, feat_names, h["is_staggered"].astype(bool), first, library.decoy_rank[at] == 0, pair, entity, h["peak_rank"], minute, width,
-                library.irt if has_distinct_decoy_irt else pair_irt,
-                prec_rt_feats if has_distinct_decoy_irt and prec_rt_feats is not None else pair_rt_feats,
-                (rt_min_v, rt_max_v, cycle), rt_mod, float(sigma_sc * 1.4142135623730951 * 2.35482), m, n_threads,
-                cv_group_id=pair_cv_gid[pair], rt_key=entity if has_distinct_decoy_irt else None, contiguous_entities=True,
-                alt_base_score=together, alt_delta_rank_peak=_delta_rank_peak_contiguous(together, entity),
-                more=_side_by_side(None if _direct_r is None else _direct_r.columns(at, minute, width * cycle), None if mob is None else mob.evidence(at, h["mobility"])),
-                fold_train_out=fold_train_out,
-            ), first, gap)
-
-        def pilot() -> tuple[ext.Promise | None, int]:
-            """Which candidates are worth keeping, and how many of a precursor are worth a look, learned strictly fold-isolated from a part of the peptide families."""
-            with np.errstate(over="ignore"):
-                lot = (pair_cv_gid * np.uint64(0xBF58476D1CE4E5B9)) >> np.uint64(44)
-            mine = (lot < np.uint64(math.ceil(2.0 ** 20 * min(1.0, _PILOT_PAIRS / n_pairs_u))))[library.pair_id]
-            h = extract(np.where(mine, rt_lo_2, np.float32(rt_max_v + 1.0)), np.where(mine, rt_hi_2, np.float32(rt_min_v - 1.0)), _PILOT_PEAKS, False, None)
-            if not h:
-                return None, 3
-            fold_train: list[tuple[np.ndarray, np.ndarray]] = []
-            best, score, _, told, *_ = judge_peaks(h, fold_train_out=fold_train)
-            if not told["used_rescoring"] or len(fold_train) != 3:
-                return None, 3
-            pair = library.pair_id[h["prec_idx"]]
-            is_t = library.decoy_rank[h["prec_idx"][best]] == 0
-            q, won = _fast_mk_qvalues(score, is_t, pair[best].astype(np.int64), m, n_pairs_u)
-            fold = _family_folds(pair_cv_gid, 3)
-            right = best[won & is_t & (q <= 0.01)]
-            if right.size == 0:
-                return None, 3
-            within = np.cumsum(np.bincount(h["peak_rank"][right], minlength=_PILOT_PEAKS))
-            return (
-                learn_promise(
-                    h["X_base"], np.array([look_of(c) for c in feat_names]), right, best[~is_t],
-                    fold[pair], fold[library.pair_id].astype(np.uint8), _GIVEN_UP[0], n_threads,
-                    per_fold=fold_train,
+            win_tag_r: str | None = None
+            tarea_tag_r: str | None = None
+            t_look_r: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+            if spill is not None and win_part_r is not None:
+                if win_schema is None:
+                    win_schema = {k: (v.dtype, v.shape[1:]) for k, v in win_part_r.items()}
+                t_loc = np.flatnonzero(library.decoy_rank[win_part_r["prec_idx"]] == 0)
+                t_loc = t_loc[np.argsort(library.pair_id[win_part_r["prec_idx"][t_loc]], kind="stable")]
+                t_look_r = (
+                    library.pair_id[win_part_r["prec_idx"][t_loc]].astype(np.int64),
+                    win_part_r["rt_apex"][t_loc].copy(),
+                    win_part_r["ratio"][t_loc].copy(),
+                )
+                tarea_tag_r = f"tarea_{len(dia_runs)}"
+                spill.write_dict(tarea_tag_r, {"fa": win_part_r["frag_areas"][t_loc]})
+                win_tag_r = f"win_{len(dia_runs)}"
+                spill.write_dict(win_tag_r, win_part_r)
+                win_part_r = None
+                del t_loc
+            dia_runs.append({
+                "fp": run_fp, "name": p.name, "path_str": str(p), "path": p, "fp_h": run_fp_h, "run_id": run_id,
+                "win": win_part_r, "win_tag": win_tag_r, "tarea_tag": tarea_tag_r, "t_look": t_look_r,
+                "rdiag": rdiag_r, "meta": meta_entry, "cal": cal_entry, "ptm": raw_ptm_r, "by_peptide": by_peptide_r, "prior": prior_r, "at_large": at_large_r, "rt_tol_comp": rt_tol_comp_r,
+                "cycle": cycle, "reach": rt_tol_comp_r, "searched": np.packbits(searched_r), "strips": strips if len(paths) >= 2 else None,
+                "ms1_scans": ms1_scans if len(paths) >= 2 else None, "srun_spill_path": srun_spill_path,
+                "mobility": mob, "cells": cells if len(paths) >= 2 else None,
+                "cal_params": (
+                    float(ms2_tol), float(ms2_shift), float(ms1_tol), float(ms1_shift),
+                    float(sigma_sc), float(ms1_sig), float(ms2_sig), float(rt_min_v), float(rt_max_v),
                 ),
-                max(3, 1 + int(np.searchsorted(within, (1.0 - _BEYOND) * within[-1]))),       # its right peaks are the clear ones, which are first more often
-            )
+            })
+            del run
+            ext.give_back_memory()
 
-        t_p2 = time.perf_counter()
-        promise, n_candidates = pilot() if n_pairs_u > 0 else (None, 3)
-        gc.collect()
-        ext.give_back_memory()
-        t_pilot = time.perf_counter() - t_p2
-        h2 = extract(rt_lo_2, rt_hi_2, n_candidates, True, promise)
-        t_extract = time.perf_counter() - t_p2
-        searched_r = np.full(n_pairs_u, cells is not None)
-        searched_r[library.pair_id[strip_prec_ids]] = True
-        del rt_lo_2, rt_hi_2, run_idx_cpp, strip_prec_ids
+        del pair_rt_feats, prec_rt_feats, pair_irt
 
-        strip_dts = [float(np.median(np.diff(rts[w_sc]))) for _, _, w_sc, _ in strips if w_sc.size > 1]
-        strip_dts = [d for d in strip_dts if d > 0.0]
-        med_dt_r = float(np.median(strip_dts)) if strip_dts else 0.05
-        rt_tol_comp_r = max(0.05, 1.5 * max(0.02, sigma_sc * med_dt_r))
-        n_peaks_r = int(h2["prec_idx"].size) if h2 else 0
-        win_part_r: dict[str, np.ndarray] | None = None
-        rdiag_r: dict[str, Any] | None = None
-        if h2 and n_peaks_r > 0:
-            pidx2 = h2["prec_idx"]
-            dr2 = library.decoy_rank[pidx2]
-            ist2 = dr2 == 0
-            rt2 = h2["rt_apex"].astype(np.float64)
-            fw2 = h2["fwhm_scans"].astype(np.float64)
-            pass2_seed_info = {"mode": "dual_union_infold"}
-            chosen_r, sc_r, rtz_r, rdiag_r, base_s2, drp2 = judge_peaks(h2)
-            if library.displaced is not None and library.stratum is not None and _direct_r is not None:
-                won = pidx2[chosen_r]
-                sc_r = look_again_at_modified(
-                    sc_r, ist2[chosen_r], library.stratum[won], pair_cv_gid[library.pair_id[won]], np.where(library.displaced[won], 0, dr2[chosen_r]), rt2[chosen_r], rtz_r,
-                    library.charge[won], seq_off_all[won + 1] - seq_off_all[won],
-                    np.column_stack([
-                        own_ion_columns(library, won, h2["frag_areas"][chosen_r]), _direct_r.columns(won, rt2[chosen_r], fw2[chosen_r] * cycle),
-                        h2["X_base"][np.ix_(chosen_r, [j for j, c in enumerate(feat_names) if "ms1" in c])],
-                    ]), n_threads,
-                )
-            pidx_ch = pidx2[chosen_r]
-            sc_r = _compete_dia_fragments(
-                sc_r, pidx_ch, library.pair_id[pidx_ch].astype(np.int32), dr2[chosen_r],
-                np.zeros(chosen_r.size, dtype=np.int32),
-                h2["rt_apex"][chosen_r], h2["frag_areas"][chosen_r],
-                library, [float(ms2_tol)], [rt_tol_comp_r], [s_lo_arr],
-                n_threads=n_threads,
-                strip=(h2["strip"][chosen_r] if mob is not None else None),
-                mobility=(h2["mobility"][chosen_r, 0] if mob is not None else None),
-                run_mobility_tol=[np.inf if mob is None else 3.0 * math.sqrt(2.0) * mob.scatter],
-            )
-            sc_r = np.asarray(sc_r, dtype=np.float64)
-            # What has no chance is not carried on. Where a run has too little to learn from (a blank one, say), the scores are no odds, but what so many decoys outdo could not be called.
-            if rdiag_r["used_rescoring"]:
-                q_r, won_r = _fast_mk_qvalues(sc_r, ist2[chosen_r], library.pair_id[pidx2[chosen_r]].astype(np.int64), m, n_pairs_u)
-                least = least_worth(sc_r, sc_r, max(1, int((won_r & ist2[chosen_r] & (q_r <= 0.01)).sum())), _GIVEN_UP[1])
-            else:
-                least = -np.partition(-sc_r[~ist2[chosen_r]], _OUTDONE)[_OUTDONE] if int((~ist2[chosen_r]).sum()) > _OUTDONE else -np.inf
-            worth = np.flatnonzero(sc_r >= least)
-            chosen_r, sc_r, rtz_r = chosen_r[worth], sc_r[worth], rtz_r[worth]
-            del dr2, ist2, rt2, fw2
-            # Keep only the single winning peak per precursor for this run (frees rejected peaks immediately!)
-            if chosen_r.size > 0:
-                win_part_r = _winner_rows(h2, chosen_r, r_i, rtz_r, base_s2[chosen_r], sc_r, drp2[chosen_r], mob is not None)
-                strip_r = h2["strip"][chosen_r] if mob is not None else None
-            del h2, base_s2, drp2
-            del chosen_r, pidx2, sc_r, rtz_r
+        # Order runs strictly by spectrum-content fingerprint (filename only breaks byte-identical ties)
+        dia_runs.sort(key=lambda r: (r["fp"], r["name"], r["path_str"]))
+        run_ids = [rec["run_id"] for rec in dia_runs]
+        run_meta_rows = [rec["meta"] for rec in dia_runs]
+        cal_diags: dict[str, Any] = {rec["run_id"]: rec["cal"] for rec in dia_runs}
+        res_diags_all = [rec["rdiag"] for rec in dia_runs if rec["rdiag"] is not None]
+        ptm_rows_dia: list[dict[str, Any]] = []
+        for canon_ri, rec_r in enumerate(dia_runs):
+            canon_tag = f"{canon_ri:08d}"
+            for pr in rec_r["ptm"] or []:
+                pr["row"]["_orig_run_id"] = rec_r["run_id"]
+                pr["row"]["_canon_ri"] = canon_ri
+                pr["row"]["run_id"] = canon_tag
+                ptm_rows_dia.append(pr)
+        has_any_win = (win_schema is not None) if spill is not None else any(rec["win"] is not None for rec in dia_runs)
+        if not has_any_win:
+            return _empty_result("dia", run_meta_rows, {"calibration": cal_diags}, design=design)
+        if spill is None:
+            shown = next((rec["win"] for rec in dia_runs if rec["win"] is not None), None)
+            assert shown is not None
+            for rec_r in dia_runs:
+                if rec_r["win"] is None:
+                    rec_r["win"] = {k: v[:0] for k, v in shown.items()}
+            del shown
 
-        elapsed_r = time.perf_counter() - tr0
-        cal_entry = {
-            "n_windows": len(strips),
-            "n_anchors": n_anch,
-            "cal_round_anchors": cal_rounds_info,
-            "pass1_seed_selection": cal_seed_info,
-            "pass2_seed_selection": pass2_seed_info,
-            "ms2_shift_ppm": round(ms2_shift, 3),
-            "ms2_sigma_ppm": round(ms2_sig, 3),
-            "ms2_tol_ppm": round(ms2_tol, 3),
-            "ms1_shift_ppm": round(ms1_shift, 3),
-            "ms1_tol_ppm": round(ms1_tol, 3),
-            "sigma_scans": round(sigma_sc, 3),
-            "mobility": None if mob is None else mob.info(),
-            "rt_sigma_min": round(float(rt_mod.sigma_rt), 4),
-            "rt_ridge_used": bool(rt_mod.beta is not None),
-            "rt_model_valid": bool(rt_mod.valid),
-            "n_peaks_pass2": n_peaks_r,
-            "pass2_extract_s": round(t_extract, 3),
-            "pilot_s": round(t_pilot, 3),
-            "least_evidence_kept": None if promise is None else [[round(b, 2) for b in judge] for judge in promise.least],
-            "n_candidates": n_candidates,
-            "n_precursors_kept": 0 if win_part_r is None else int(win_part_r["prec_idx"].size),
-            "wall_s": round(elapsed_r, 3),
-        }
-        meta_entry = {
-            "run_id": run_id,
-            "file": p.name,
-            "mode": "dia",
-            "n_spectra": n_spec_run,
-            "ms1_ppm_mad": float(ms1_sig),
-            "ms2_ppm_mad": float(ms2_sig),
-            "rt_fwhm_scans": float(sigma_sc * 2.35482),
-        }
-        raw_ptm_r: list[dict[str, Any]] = []
-        if pair_phos_info and win_part_r is not None:
-            wp_pidx = win_part_r["prec_idx"]
-            wp_pid = library.pair_id[wp_pidx].astype(np.int64)
-            wp_dr = library.decoy_rank[wp_pidx]
-            wp_ist = wp_dr == 0
-            wp_sc = win_part_r["score"]
-            wp_ap = win_part_r["apex_scan_idx"]
-            _st_r = library.stratum[wp_pidx] if library.stratum is not None else None
-            sq_init_r, _, _ = subgroup_calibrated_collapse_and_fdr(wp_sc, wp_ist, wp_pid, wp_pidx.astype(np.int64), m, _st_r)
-            wrong_r = match_error(wp_sc, wp_ist, m)
-            ms1_ppm_r = np.where(win_part_r["ms1_area"] > 0.0, win_part_r["ms1_ppm"].astype(np.float64), np.nan)
-            scan_nums_r = np.asarray(meta["scan_num"])
-            n_spec_r = int(run.n_spectra)
-            best_by_key: dict[tuple[Any, ...], tuple[float, str, dict[str, Any], int]] = {}
-            for j in np.flatnonzero(wp_ist).tolist():
-                pi_v = int(wp_pidx[j])
-                pid_v = int(wp_pid[j])
-                pinfo = pair_phos_info.get(pid_v)
-                if pinfo is None:
-                    continue
-                s_ap = int(wp_ap[j])
-                if s_ap < 0 or s_ap >= n_spec_r:
-                    continue
-                kp, fp_l, fm_l, _ = pinfo
-                seq_v = library.pep_seq[pi_v]
-                z_v = int(library.charge[pi_v])
-                ms_v = library.mod_seq[pi_v]
-                sc_v = float(wp_sc[j])
-                dkey = (s_ap, seq_v, z_v, kp, tuple(fp_l), tuple(round(x, 4) for x in fm_l))
-                prev = best_by_key.get(dkey)
-                if prev is not None and (prev[0] > sc_v or (prev[0] == sc_v and prev[1] <= ms_v)):
-                    continue
-                req_j = {
-                    "run_id": run_id,
-                    "prec_idx": pi_v,
-                    "prec_mz": float(library.precursor_mz[pi_v]),
-                    "spec_idx": s_ap,
-                    "scan_num": int(scan_nums_r[s_ap]),
-                    "sequence": seq_v,
-                    "mod_sequence": ms_v,
-                    "proteins": library.proteins[pi_v],
-                    "is_target": True,
-                    "pair_id": pid_v,
-                    "decoy_rank": 0,
-                    "charge": z_v,
-                    "rt_apex": float(win_part_r["rt_apex"][j]),
-                    "k_phospho": kp,
-                    "fixed_var_pos": fp_l,
-                    "fixed_var_mass": fm_l,
-                    "base_score": float(win_part_r["base_score"][j]),
-                }
-                best_by_key[dkey] = (sc_v, ms_v, req_j, j)
-            if best_by_key:
-                items_p = sorted(best_by_key.values(), key=lambda x: (x[2]["spec_idx"], x[2]["sequence"], x[2]["charge"], x[1]))
-                reqs_d = [it[2] for it in items_p]
-                at_d = np.array([it[3] for it in items_p], dtype=np.int64)
-                # Chromatographic XIC co-elution weighting across calibrated apex window (isomer-blind!)
-                _hw_ptm = max(2, min(5, int(math.ceil(2.0 * max(1.0, float(sigma_sc))))))
-                _win_sc_l = [w_sc.astype(np.int32).tolist() for _, _, w_sc, _ in strips]
-                _win_sc_sets = [set(ws) for ws in _win_sc_l]
-                _req_widx: list[int] = []
-                for _rq in reqs_d:
-                    _pmz_q = float(_rq["prec_mz"])
-                    _sp_q = int(_rq["spec_idx"])
-                    _w_best = -1
-                    _best_mid = 1e18
-                    for _wi_q, (_wlo_q, _whi_q, _, _) in enumerate(strips):
-                        if float(_wlo_q) <= _pmz_q <= float(_whi_q) and _sp_q in _win_sc_sets[_wi_q]:
-                            _d_mid = abs(_pmz_q - 0.5 * (float(_wlo_q) + float(_whi_q)))
-                            if _d_mid < _best_mid:
-                                _best_mid = _d_mid
-                                _w_best = _wi_q
-                    _req_widx.append(_w_best)
-                _xic_run = ext.build_xic_filtered_dia_ptm_run(
-                    run,
-                    [int(r["spec_idx"]) for r in reqs_d],
-                    [str(r["sequence"]) for r in reqs_d],
-                    [int(r["charge"]) for r in reqs_d],
-                    [int(r["k_phospho"]) for r in reqs_d],
-                    [[int(x) for x in r["fixed_var_pos"]] for r in reqs_d],
-                    [[float(x) for x in r["fixed_var_mass"]] for r in reqs_d],
-                    _req_widx,
-                    _win_sc_l,
-                    float(ms2_tol), float(ms2_shift), int(_hw_ptm),
-                    bool(pala_req), bool(carbam_req), int(n_threads),
-                )
-                raw_ptm_r, cal_entry["sites"] = _place_dia_phosphates(
-                    _xic_run, reqs_d, wp_sc[at_d].astype(np.float64), sq_init_r[at_d] <= 0.01, wrong_r[at_d], pair_cv_gid[wp_pid[at_d]], ms1_ppm_r[at_d], float(ms1_tol),
-                    win_part_r["rt_apex"][at_d] / cycle, win_part_r["fwhm_scans"][at_d], ext.ResidueMasses(carbam_req), ext.FragmentTolerance(float(ms2_tol), 0.0015, float(ms2_shift), 0.0), pala_req, n_threads,
-                )
-        by_peptide_r, prior_r, at_large_r = None, None, -math.inf
-        if win_part_r is not None:
-            # Shared-fragment competition already ran on the untruncated run scores right before Stage-2 pruning.
-            pair, rank, peptide, fits = of_rows(win_part_r["prec_idx"])
-            win_part_r["standing"] = win_part_r["score"]
-            if len(paths) >= 2:
-                teach = slice(None) if fits is None else fits
-                has_signal = bool(rdiag_r.get("used_rescoring", False)) or int(_mk_eb_positives(win_part_r["score"][teach], (rank == 0)[teach], pair[teach], m, n_pairs_u).size) >= 32
-                odds = MatchOdds(win_part_r["score"][teach], (rank == 0)[teach], peptide[teach], space, m, True, n_threads) if has_signal else None
-                prior_r = None if odds is None else odds.info
-                # `standing` is comparable between runs: the log odds that a peak is right, before its proteins are asked. `ratio` is what the peak itself says.
-                if odds is None or odds.log_odds is None:  # uncalibrated/blank run: keep OOF empirical log-ratio so valid sparse/clean runs stay ordered while blanks sit at -log(m*n_searched)
-                    prior_blank = -math.log(max(1.0, float(m) * float(max(1, space.n_searched))))
-                    st_r = _odds_without_a_law(win_part_r["score"], rank == 0, pair, space.n_searched, m)
-                    win_part_r["ratio"], win_part_r["standing"] = st_r - prior_blank, st_r
-                    at_large_r = prior_blank
-                else:
-                    win_part_r["ratio"], by_peptide_r = odds(win_part_r["score"], peptide) - odds.log_odds[peptide], odds.log_odds.astype(np.float32)
-                    win_part_r["standing"] = win_part_r["ratio"] + odds.at_large
-                    at_large_r = float(odds.at_large)
-            del pair, rank, peptide, fits
-        if mob is not None:
-            mob.finish()
-        dia_runs.append({
-            "fp": run_fp, "name": p.name, "path_str": str(p), "path": p, "fp_h": run_fp_h, "run_id": run_id,
-            "win": win_part_r, "rdiag": rdiag_r, "meta": meta_entry, "cal": cal_entry, "ptm": raw_ptm_r, "by_peptide": by_peptide_r, "prior": prior_r, "at_large": at_large_r, "rt_tol_comp": rt_tol_comp_r,
-            "cycle": cycle, "reach": rt_tol_comp_r, "searched": np.packbits(searched_r), "strips": strips if len(paths) >= 2 else None,
-            "ms1_scans": ms1_scans if len(paths) >= 2 else None,
-            "mobility": mob, "cells": cells if len(paths) >= 2 else None,
-            "cal_params": (
-                float(ms2_tol), float(ms2_shift), float(ms1_tol), float(ms1_shift),
-                float(sigma_sc), float(ms1_sig), float(ms2_sig), float(rt_min_v), float(rt_max_v),
-            ),
-        })
-        del run
-
-    del pair_rt_feats, prec_rt_feats, pair_irt
-
-    # Order runs strictly by spectrum-content fingerprint (filename only breaks byte-identical ties)
-    dia_runs.sort(key=lambda r: (r["fp"], r["name"], r["path_str"]))
-    run_ids = [rec["run_id"] for rec in dia_runs]
-    run_meta_rows = [rec["meta"] for rec in dia_runs]
-    cal_diags: dict[str, Any] = {rec["run_id"]: rec["cal"] for rec in dia_runs}
-    res_diags_all = [rec["rdiag"] for rec in dia_runs if rec["rdiag"] is not None]
-    ptm_rows_dia: list[dict[str, Any]] = []
-    for canon_ri, rec_r in enumerate(dia_runs):
-        canon_tag = f"{canon_ri:08d}"
-        for pr in rec_r["ptm"] or []:
-            pr["row"]["_orig_run_id"] = rec_r["run_id"]
-            pr["row"]["_canon_ri"] = canon_ri
-            pr["row"]["run_id"] = canon_tag
-            ptm_rows_dia.append(pr)
-    shown = next((rec["win"] for rec in dia_runs if rec["win"] is not None), None)
-    if shown is None:
-        return _empty_result("dia", run_meta_rows, {"calibration": cal_diags}, design=design)
-    for rec_r in dia_runs:
-        if rec_r["win"] is None:
-            rec_r["win"] = {k: v[:0] for k, v in shown.items()}
-    del shown
-
-    # The list of the whole experiment: every precursor at its best over all runs. A second look adds nothing to it, so it is made now.
-    n_prec, several = int(library.n_prec), len(dia_runs) >= 2
-    best, best_run = np.full(n_prec, -np.inf), np.full(n_prec, -1, dtype=np.int32)
-    for r, rec_r in enumerate(dia_runs):
-        e, standing = rec_r["win"]["prec_idx"], rec_r["win"]["standing"]
-        better = (best_run[e] < 0) | (standing > best[e])
-        best[e[better]], best_run[e[better]] = standing[better], r
-    entry = np.concatenate([rec_r["win"]["prec_idx"][best_run[rec_r["win"]["prec_idx"]] == r] for r, rec_r in enumerate(dia_runs)])
-    own_best, entry_key = best[entry], entry.astype(np.int64)
-    del best
-    pair, rank, peptide, fits = of_rows(entry)
-    is_t = rank == 0
-    # What the other peptides of its proteins say joins the evidence that a precursor has from all runs.
-    once = np.flatnonzero(_fast_collapse_and_fdr(own_best, is_t, pair, entry_key, m, n_prec, n_pairs_u)[1])
-    once = once if fits is None else once[fits[once]]
-    odds = MatchOdds(own_best[once], is_t[once], peptide[once], space, m, True, n_threads)
-    all_told = odds(own_best, peptide)
-    prior_diag: dict[str, Any] = {**{rec["run_id"]: rec["prior"] for rec in dia_runs if rec["prior"] is not None}, "experiment": odds.info}
-
-    # Precursor-level Multi-Knockoff+ q-values (compete within pair_id)
-    stratum = library.stratum[entry] if library.stratum is not None else None
-    semi = (stratum >> 24) if stratum is not None else None
-    if stratum is None or np.unique(stratum).size <= 1:
-        q_x = _fast_collapse_and_fdr(all_told, is_t, pair, entry_key, m, n_prec, n_pairs_u)[0]
-    else:
-        by_group = stratified_collapse_and_fdr if library.displaced is not None else subgroup_calibrated_collapse_and_fdr
-        q_x = by_group(all_told, is_t, pair, entry_key, m, stratum)[0]
-    precursor_q = np.ones(n_prec)
-    precursor_q[entry] = q_x
-
-    # Peptide-level & picked protein-group FDR. Decoys that keep the peptide of their target test its modification or its charge; about peptides and proteins they say nothing.
-    of_pep = np.arange(entry.size) if fits is None else np.flatnonzero(fits)
-    cell = peptide[of_pep] * (m + 1) + rank[of_pep].astype(np.int64)
-    q_pep, best_of_peptide = _fast_collapse_and_fdr(all_told[of_pep], is_t[of_pep], peptide[of_pep], cell, m, n_il * (m + 1), n_il)
-    if semi is not None and np.unique(semi).size > 1:
-        q_pep = np.maximum(q_pep, stratified_collapse_and_fdr(all_told[of_pep], is_t[of_pep], peptide[of_pep], cell, m, semi[of_pep])[0])
-    peptide_q, for_peptides = np.ones(n_prec), np.zeros(n_prec, dtype=bool)
-    peptide_q[entry[of_pep]] = q_pep
-    for_peptides[entry[of_pep[np.flatnonzero(best_of_peptide)]]] = True
-    # Proteins rest on what the peptides show by themselves: their prior came from the proteins.
-    alone = of_pep[np.flatnonzero(_fast_collapse_and_fdr(own_best[of_pep], is_t[of_pep], peptide[of_pep], cell, m, n_il * (m + 1), n_il)[1])]
-    groups = infer_protein_groups(own_best[alone], rank[alone].astype(np.int32), peptide[alone].astype(np.int32), off_p, ids_p_arr, all_prots, m, n_threads, complete=True)
-    proteins = groups.table
-    # Text and q-value of every peptide with every decoy rank. A peptide without a group (the library names no protein for it) keeps the library's protein text.
-    every = np.repeat(np.arange(n_il, dtype=np.int64), m + 1), np.tile(np.arange(m + 1, dtype=np.int64), n_il)
-    protein_q = groups.q_of(*every)
-    own_text = [""] * n_il
-    for op_k, ti_k in zip(peptide_of.tolist(), t_lib_idx[pairs].tolist()):
-        own_text[op_k] = own_text[op_k] or library.proteins[ti_k]
-    group_text = _build_pa_large_str(groups.name_of(*every, [t if r == 0 else f"DECOY_{r}|{t}" for t in own_text for r in range(m + 1)]))
-    del every, own_text, is_t, pair, rank, fits, of_pep, cell
-
-    # What the runs say about each other.
-    runs_diag: dict[str, Any] = {"n_runs": len(run_ids)}
-    silent = -math.log(max(1.0, space.n_searched))          # log odds of a peptide in a run that teaches nothing about proteins
-
-    def of_protein(rec: dict[str, Any]) -> Callable[[np.ndarray], np.ndarray]:
-        by_peptide = rec["by_peptide"]
-        return lambda pair: np.full(pair.size, silent) if by_peptide is None else by_peptide[pair_peptide[pair]]
-
-    def q_in_run(score: np.ndarray, entry: np.ndarray) -> np.ndarray:
-        is_t, pair = library.decoy_rank[entry] == 0, library.pair_id[entry].astype(np.int64)
-        stratum = None if library.stratum is None else library.stratum[entry]
-        if stratum is None or np.unique(stratum).size <= 1:
-            return _fast_mk_qvalues(score, is_t, pair, m, n_pairs_u)[0]
-        if library.displaced is not None:
-            return stratified_mk_qvalues(score, is_t, pair, m, stratum)[0]
-        return marginal_subgroup_mk_qvalues(score, is_t, pair, m, stratum)
-
-    others: OtherRuns | None = None
-    if several:
-        looks = []
-        for rec_r in dia_runs:
-            win = rec_r["win"]
-            t = np.flatnonzero(library.decoy_rank[win["prec_idx"]] == 0)
-            t = t[np.argsort(library.pair_id[win["prec_idx"][t]], kind="stable")]
-            looks.append(Look(library.pair_id[win["prec_idx"][t]].astype(np.int64), win["rt_apex"][t], win["ratio"][t], lambda win=win, t=t: win["frag_areas"][t], of_protein(rec_r), rec_r["searched"], at_large=rec_r.get("at_large"), calibrated=(rec_r["by_peptide"] is not None)))
-        others = OtherRuns(looks, n_pairs_u, n_threads)
-        q_first = []
+        # The list of the whole experiment: every precursor at its best over all runs. A second look adds nothing to it, so it is made now.
+        n_prec, several = int(library.n_prec), len(dia_runs) >= 2
+        best, best_run = np.full(n_prec, -np.inf), np.full(n_prec, -1, dtype=np.int32)
+        entry_chunks: list[np.ndarray] = []
         for r, rec_r in enumerate(dia_runs):
-            e = rec_r["win"]["prec_idx"]
-            q_r = np.ones(n_pairs_u)
-            if e.size:
-                t = library.decoy_rank[e] == 0
-                q_r[library.pair_id[e[t]]] = q_in_run(rec_r["win"]["ratio"] + others.prior_of(library.pair_id[e], r), e)[t]
-            q_first.append(q_r[looks[r].pair])
-        others.align(q_first, lambda x, y, r: _fit_smooth_monotone_curve(x, y, *dia_runs[r]["cal_params"][7:9]), [rec["cycle"] / math.sqrt(12.0) for rec in dia_runs])
-        runs_diag["runs"] = {}
-        del q_first, looks
+            if spill is not None:
+                if rec_r["win_tag"] is None:
+                    e, standing = np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float64)
+                else:
+                    _ws = spill.read_dict(rec_r["win_tag"], columns=("prec_idx", "standing"))
+                    e, standing = _ws["prec_idx"], _ws["standing"]
+                    del _ws
+            else:
+                e, standing = rec_r["win"]["prec_idx"], rec_r["win"]["standing"]
+            rec_r["_e_cache"] = e
+            better = (best_run[e] < 0) | (standing > best[e])
+            best[e[better]], best_run[e[better]] = standing[better], r
+        for r, rec_r in enumerate(dia_runs):
+            ec = rec_r.pop("_e_cache")
+            entry_chunks.append(ec[best_run[ec] == r])
+            del ec
+        entry = np.concatenate(entry_chunks)
+        del entry_chunks
+        own_best, entry_key = best[entry], entry.astype(np.int64)
+        del best
+        pair, rank, peptide, fits = of_rows(entry)
+        is_t = rank == 0
+        # What the other peptides of its proteins say joins the evidence that a precursor has from all runs.
+        once = np.flatnonzero(_fast_collapse_and_fdr(own_best, is_t, pair, entry_key, m, n_prec, n_pairs_u)[1])
+        once = once if fits is None else once[fits[once]]
+        odds = MatchOdds(own_best[once], is_t[once], peptide[once], space, m, True, n_threads)
+        all_told = odds(own_best, peptide)
+        prior_diag: dict[str, Any] = {**{rec["run_id"]: rec["prior"] for rec in dia_runs if rec["prior"] is not None}, "experiment": odds.info}
 
-    def table(rows: dict[str, np.ndarray]) -> pd.DataFrame:
-        """The columns that the result shows of rows of precursors in runs."""
-        e = rows["prec_idx"]
-        pair, rank, peptide, _ = of_rows(e)
-        cell = peptide * (m + 1) + rank.astype(np.int64)
-        out: dict[str, Any] = {
-            "prec_idx": e, **{k: rows[k] for k in ("peak_rank", "apex_scan_idx", "rt_apex", "fwhm_scans", "run_idx")}, "run_id": np.array(run_ids, dtype=object)[rows["run_idx"]],
-            "pair_id": pair.astype(np.int32), "decoy_rank": rank, "is_target": rank == 0, "charge": library.charge[e], "irt": library.irt[e],
-            **{k: rows[k] for k in ("rt_z", "frag_med_ppm", "frag_mad_ppm", "ms1_ppm", "ms1_area", "xic_area", "rank_score", "base_score", "own_score", "score", "delta_rank_peak")},
-        }
-        if bool((rows["mobility"] > 0.0).any()):
-            out["ion_mobility"] = rows["mobility"]          # 1/K0 of the fragments, in V s / cm^2
-        out.update({f"fa_{k}": rows["frag_areas"][:, k] for k in range(12)})
-        out.update(precursor_q=precursor_q[e], run_precursor_q=rows["run_precursor_q"], spectrum_q=precursor_q[e], orig_pep_id=peptide.astype(np.int32), peptide_q=peptide_q[e])
-        out.update({name: _take_str_series(text, e) for name, text in zip(("sequence", "mod_sequence", "proteins"), texts)})
-        out.update(protein_group=_take_str_series(group_text, cell), protein_q=protein_q[cell], run_protein_q=rows["run_protein_q"])
-        return pd.DataFrame(out, copy=False)
-
-    texts = tuple(_build_pa_large_str(text) for text in (library.pep_seq, library.mod_seq, library.proteins))
-    parts, best_parts, first_looks, moved = [], [], [], []
-    for r, rec_r in enumerate(dia_runs):
-        win = rec_r.pop("win")
-        standing, ratio = win.pop("standing"), win.pop("ratio", None)
-        if pair_phos_info:
-            first_looks.append((win["prec_idx"], standing))
-        if others is None:
-            rows = {**win, "own_score": win["score"], "score": all_told, "run_precursor_q": q_x, "run_protein_q": None}
+        # Precursor-level Multi-Knockoff+ q-values (compete within pair_id)
+        stratum = library.stratum[entry] if library.stratum is not None else None
+        semi = (stratum >> 24) if stratum is not None else None
+        if stratum is None or np.unique(stratum).size <= 1:
+            q_x = _fast_collapse_and_fdr(all_told, is_t, pair, entry_key, m, n_prec, n_pairs_u)[0]
         else:
-            again = look_again(
-                r, others, win["prec_idx"], ratio, win["rt_apex"].astype(np.float64), library.pair_id, library.decoy_rank, library.displaced, pair_cv_gid,
-                rec_r["rt_tol_comp"], m, fdr, q_in_run,
-                lambda r, *asked: _extract_again(dia_runs[r], library, *asked, (seq_buf_all, seq_off_all, use_xby_all), n_pairs_u, n_threads), n_threads,
-            )
-            runs_diag["runs"][run_ids[r]] = again.info
-            at = np.full(n_prec, -1, dtype=np.int64)
-            at[win["prec_idx"]] = np.arange(win["prec_idx"].size)
-            before, stays, new = at[again.entry], np.flatnonzero(again.hit < 0), np.flatnonzero(again.hit >= 0)
-            pieces = [{k: v[before[stays]] for k, v in win.items()}]
-            if new.size:
-                h, hit = again.hits, again.hit[new]
-                gap = _delta_rank_peak_contiguous(again.first, h["prec_idx"].astype(np.int64))
-                pieces.append(_winner_rows(h, hit, r, again.late[hit], again.first[hit], again.own[new], gap[hit], rec_r["mobility"] is not None))
-            order = np.concatenate([stays, new])
-            moved.append(again.entry[new[before[new] >= 0]])
-            # In a run a precursor is wrong at least as often as it is wrong at all: errors with a real cause repeat in every run.
-            rows = {**_join_dia_winners(pieces), "own_score": again.own[order], "score": (again.own + again.prior)[order], "run_precursor_q": np.maximum(again.q[order], precursor_q[again.entry[order]])}
-            del again, pieces, at, before
-        rows["run_idx"] = np.full(rows["prec_idx"].size, r, dtype=np.int32)
-        e = rows["prec_idx"]
-        pair, rank, peptide, fits = of_rows(e)
-        cell = peptide * (m + 1) + rank.astype(np.int64)
-        rows["run_protein_q"] = protein_q[cell]
+            by_group = stratified_collapse_and_fdr if library.displaced is not None else subgroup_calibrated_collapse_and_fdr
+            q_x = by_group(all_told, is_t, pair, entry_key, m, stratum)[0]
+        precursor_q = np.ones(n_prec)
+        precursor_q[entry] = q_x
+
+        # Peptide-level & picked protein-group FDR. Decoys that keep the peptide of their target test its modification or its charge; about peptides and proteins they say nothing.
+        of_pep = np.arange(entry.size) if fits is None else np.flatnonzero(fits)
+        cell = peptide[of_pep] * (m + 1) + rank[of_pep].astype(np.int64)
+        q_pep, best_of_peptide = _fast_collapse_and_fdr(all_told[of_pep], is_t[of_pep], peptide[of_pep], cell, m, n_il * (m + 1), n_il)
+        if semi is not None and np.unique(semi).size > 1:
+            q_pep = np.maximum(q_pep, stratified_collapse_and_fdr(all_told[of_pep], is_t[of_pep], peptide[of_pep], cell, m, semi[of_pep])[0])
+        peptide_q, for_peptides = np.ones(n_prec), np.zeros(n_prec, dtype=bool)
+        peptide_q[entry[of_pep]] = q_pep
+        for_peptides[entry[of_pep[np.flatnonzero(best_of_peptide)]]] = True
+        # Proteins rest on what the peptides show by themselves: their prior came from the proteins.
+        alone = of_pep[np.flatnonzero(_fast_collapse_and_fdr(own_best[of_pep], is_t[of_pep], peptide[of_pep], cell, m, n_il * (m + 1), n_il)[1])]
+        groups = infer_protein_groups(own_best[alone], rank[alone].astype(np.int32), peptide[alone].astype(np.int32), off_p, ids_p_arr, all_prots, m, n_threads, complete=True)
+        proteins = groups.table
+        # Text and q-value of every peptide with every decoy rank. A peptide without a group (the library names no protein for it) keeps the library's protein text.
+        every = np.repeat(np.arange(n_il, dtype=np.int64), m + 1), np.tile(np.arange(m + 1, dtype=np.int64), n_il)
+        protein_q = groups.q_of(*every)
+        own_text = [""] * n_il
+        for op_k, ti_k in zip(peptide_of.tolist(), t_lib_idx[pairs].tolist()):
+            own_text[op_k] = own_text[op_k] or library.proteins[ti_k]
+        group_text = _build_pa_large_str(groups.name_of(*every, [t if r == 0 else f"DECOY_{r}|{t}" for t in own_text for r in range(m + 1)]))
+        del every, own_text, is_t, pair, rank, fits, of_pep, cell
+
+        # What the runs say about each other.
+        runs_diag: dict[str, Any] = {"n_runs": len(run_ids)}
+        silent = -math.log(max(1.0, space.n_searched))          # log odds of a peptide in a run that teaches nothing about proteins
+
+        def of_protein(rec: dict[str, Any]) -> Callable[[np.ndarray], np.ndarray]:
+            by_peptide = rec["by_peptide"]
+            return lambda pair: np.full(pair.size, silent) if by_peptide is None else by_peptide[pair_peptide[pair]]
+
+        def q_in_run(score: np.ndarray, entry: np.ndarray) -> np.ndarray:
+            is_t, pair = library.decoy_rank[entry] == 0, library.pair_id[entry].astype(np.int64)
+            stratum = None if library.stratum is None else library.stratum[entry]
+            if stratum is None or np.unique(stratum).size <= 1:
+                return _fast_mk_qvalues(score, is_t, pair, m, n_pairs_u)[0]
+            if library.displaced is not None:
+                return stratified_mk_qvalues(score, is_t, pair, m, stratum)[0]
+            return marginal_subgroup_mk_qvalues(score, is_t, pair, m, stratum)
+
+        others: OtherRuns | None = None
+        if several:
+            looks = []
+            for rec_r in dia_runs:
+                if spill is not None:
+                    if rec_r["t_look"] is None:
+                        tp, trt, trat = np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float32), np.empty(0, dtype=np.float64)
+                        looks.append(Look(tp, trt, trat, lambda: np.empty((0, 12), dtype=np.float32), of_protein(rec_r), rec_r["searched"], at_large=rec_r.get("at_large"), calibrated=(rec_r["by_peptide"] is not None)))
+                    else:
+                        tp, trt, trat = rec_r["t_look"]
+                        ttag = rec_r["tarea_tag"]
+                        looks.append(Look(tp, trt, trat, lambda ttag=ttag: spill.read_dict(ttag, columns=("fa",))["fa"], of_protein(rec_r), rec_r["searched"], at_large=rec_r.get("at_large"), calibrated=(rec_r["by_peptide"] is not None)))
+                else:
+                    win = rec_r["win"]
+                    t = np.flatnonzero(library.decoy_rank[win["prec_idx"]] == 0)
+                    t = t[np.argsort(library.pair_id[win["prec_idx"][t]], kind="stable")]
+                    looks.append(Look(library.pair_id[win["prec_idx"][t]].astype(np.int64), win["rt_apex"][t], win["ratio"][t], lambda win=win, t=t: win["frag_areas"][t], of_protein(rec_r), rec_r["searched"], at_large=rec_r.get("at_large"), calibrated=(rec_r["by_peptide"] is not None)))
+            others = OtherRuns(looks, n_pairs_u, n_threads)
+            q_first = []
+            for r, rec_r in enumerate(dia_runs):
+                q_r = np.ones(n_pairs_u)
+                if spill is not None:
+                    if rec_r["win_tag"] is not None:
+                        _wr = spill.read_dict(rec_r["win_tag"], columns=("prec_idx", "ratio"))
+                        e, rat_e = _wr["prec_idx"], _wr["ratio"]
+                        del _wr
+                        if e.size:
+                            t = library.decoy_rank[e] == 0
+                            q_r[library.pair_id[e[t]]] = q_in_run(rat_e + others.prior_of(library.pair_id[e], r), e)[t]
+                        del e, rat_e
+                else:
+                    e = rec_r["win"]["prec_idx"]
+                    if e.size:
+                        t = library.decoy_rank[e] == 0
+                        q_r[library.pair_id[e[t]]] = q_in_run(rec_r["win"]["ratio"] + others.prior_of(library.pair_id[e], r), e)[t]
+                q_first.append(q_r[looks[r].pair])
+            others.align(q_first, lambda x, y, r: _fit_smooth_monotone_curve(x, y, *dia_runs[r]["cal_params"][7:9]), [rec["cycle"] / math.sqrt(12.0) for rec in dia_runs])
+            runs_diag["runs"] = {}
+            for rec_r in dia_runs:
+                rec_r["t_look"] = None
+            del q_first, looks
+
+        def table(rows: dict[str, np.ndarray]) -> pd.DataFrame:
+            """The columns that the result shows of rows of precursors in runs."""
+            e = rows["prec_idx"]
+            pair, rank, peptide, _ = of_rows(e)
+            cell = peptide * (m + 1) + rank.astype(np.int64)
+            out: dict[str, Any] = {
+                "prec_idx": e, **{k: rows[k] for k in ("peak_rank", "apex_scan_idx", "rt_apex", "fwhm_scans", "run_idx")}, "run_id": np.array(run_ids, dtype=object)[rows["run_idx"]],
+                "pair_id": pair.astype(np.int32), "decoy_rank": rank, "is_target": rank == 0, "charge": library.charge[e], "irt": library.irt[e],
+                **{k: rows[k] for k in ("rt_z", "frag_med_ppm", "frag_mad_ppm", "ms1_ppm", "ms1_area", "xic_area", "rank_score", "base_score", "own_score", "score", "delta_rank_peak")},
+            }
+            if bool((rows["mobility"] > 0.0).any()):
+                out["ion_mobility"] = rows["mobility"]          # 1/K0 of the fragments, in V s / cm^2
+            out.update({f"fa_{k}": rows["frag_areas"][:, k] for k in range(12)})
+            out.update(precursor_q=precursor_q[e], run_precursor_q=rows["run_precursor_q"], spectrum_q=precursor_q[e], orig_pep_id=peptide.astype(np.int32), peptide_q=peptide_q[e])
+            out.update({name: _take_str_series(text, e) for name, text in zip(("sequence", "mod_sequence", "proteins"), texts)})
+            out.update(protein_group=_take_str_series(group_text, cell), protein_q=protein_q[cell], run_protein_q=rows["run_protein_q"])
+            return pd.DataFrame(out, copy=False)
+
+        texts = tuple(_build_cat_str(text) if len(paths) >= 2 else _build_pa_large_str(text) for text in (library.pep_seq, library.mod_seq, library.proteins))
+        parts, best_parts, first_looks, moved = [], [], [], []
+        part_tags: list[str] = []
+        part_counts: list[int] = []
+        part_schema: dict[str, tuple[np.dtype, tuple[int, ...]]] | None = None
+        for r, rec_r in enumerate(dia_runs):
+            if spill is not None:
+                if rec_r["win_tag"] is not None:
+                    win = spill.read_dict(rec_r["win_tag"], unlink=True)
+                else:
+                    assert win_schema is not None
+                    win = {k: np.empty((0, *shp), dtype=dt) for k, (dt, shp) in win_schema.items()}
+                rec_r.pop("win", None)
+            else:
+                win = rec_r.pop("win")
+            standing, ratio = win.pop("standing"), win.pop("ratio", None)
+            if pair_phos_info:
+                first_looks.append((win["prec_idx"], standing))
+            if others is None:
+                rows = {**win, "own_score": win["score"], "score": all_told, "run_precursor_q": q_x, "run_protein_q": None}
+            else:
+                again = look_again(
+                    r, others, win["prec_idx"], ratio, win["rt_apex"].astype(np.float64), library.pair_id, library.decoy_rank, library.displaced, pair_cv_gid,
+                    rec_r["rt_tol_comp"], m, fdr, q_in_run,
+                    lambda r, *asked: _extract_again(dia_runs[r], library, *asked, (seq_buf_all, seq_off_all, use_xby_all), n_pairs_u, n_threads), n_threads,
+                )
+                runs_diag["runs"][run_ids[r]] = again.info
+                at = np.full(n_prec, -1, dtype=np.int64)
+                at[win["prec_idx"]] = np.arange(win["prec_idx"].size)
+                before, stays, new = at[again.entry], np.flatnonzero(again.hit < 0), np.flatnonzero(again.hit >= 0)
+                pieces = [{k: v[before[stays]] for k, v in win.items()}]
+                if new.size:
+                    h, hit = again.hits, again.hit[new]
+                    gap = _delta_rank_peak_contiguous(again.first, h["prec_idx"].astype(np.int64))
+                    pieces.append(_winner_rows(h, hit, r, again.late[hit], again.first[hit], again.own[new], gap[hit], rec_r["mobility"] is not None))
+                order = np.concatenate([stays, new])
+                moved.append(again.entry[new[before[new] >= 0]])
+                # In a run a precursor is wrong at least as often as it is wrong at all: errors with a real cause repeat in every run.
+                rows = {**_join_dia_winners(pieces), "own_score": again.own[order], "score": (again.own + again.prior)[order], "run_precursor_q": np.maximum(again.q[order], precursor_q[again.entry[order]])}
+                del again, pieces, at, before
+            rows["run_idx"] = np.full(rows["prec_idx"].size, r, dtype=np.int32)
+            e = rows["prec_idx"]
+            pair, rank, peptide, fits = of_rows(e)
+            cell = peptide * (m + 1) + rank.astype(np.int64)
+            rows["run_protein_q"] = protein_q[cell]
+            if others is not None:
+                rows["run_protein_q"] = np.ones(e.size)
+                k = np.arange(e.size) if fits is None else np.flatnonzero(fits)
+                if k.size:
+                    seen = k[np.flatnonzero(_fast_collapse_and_fdr(rows["own_score"][k], rank[k] == 0, peptide[k], cell[k], m, n_il * (m + 1), n_il)[1])]
+                    here = infer_protein_groups(rows["own_score"][seen], rank[seen].astype(np.int32), peptide[seen].astype(np.int32), off_p, ids_p_arr, all_prots, m, n_threads, complete=True)
+                    rows["run_protein_q"][k] = here.attested_q_of(peptide[k], rank[k], groups)
+            best_here = for_peptides[e] & (best_run[e] == r)
+            best_called = (precursor_q[e] <= fdr) & (best_run[e] == r)
+            k_best = np.flatnonzero(best_here)
+            best_parts.append({name: v[k_best] for name, v in rows.items()})
+            k_part = np.flatnonzero((rows["run_precursor_q"] <= 0.5) | best_here | best_called)
+            part_dict = {name: v[k_part] for name, v in rows.items()}
+            del rows
+            if spill is not None:
+                if part_schema is None:
+                    part_schema = {name: (v.dtype, v.shape[1:]) for name, v in part_dict.items()}
+                ptag = f"part_{r}"
+                spill.write_dict(ptag, part_dict)
+                part_tags.append(ptag)
+                part_counts.append(int(k_part.size))
+                del part_dict
+                if rec_r.get("tarea_tag") is not None:
+                    try:
+                        (spill._dir / f"{rec_r['tarea_tag']}.bin").unlink()
+                    except OSError:
+                        pass
+                ext.give_back_memory()
+            else:
+                parts.append(part_dict)
+            rec_r["strips"] = rec_r["ms1_scans"] = rec_r["cells"] = rec_r["mobility"] = rec_r["by_peptide"] = None
         if others is not None:
-            rows["run_protein_q"] = np.ones(e.size)
-            k = np.arange(e.size) if fits is None else np.flatnonzero(fits)
+            runs_diag.update(others.info)
+        del others, best_run, for_peptides
+        if spill is not None:
+            assert part_schema is not None
+            joined_precs = spill.stream_join(part_tags, part_counts, part_schema)
+            spill.close()
+            ext.give_back_memory()
+            precs = table(joined_precs)
+            del joined_precs
+            ext.give_back_memory()
+        else:
+            precs = table(_join_dia_winners(parts))
+        of_peptides = _join_dia_winners(best_parts)
+        k = np.lexsort((-of_peptides["score"], peptide_q[of_peptides["prec_idx"]]))
+        peptides = table({name: v[k] for name, v in of_peptides.items()})
+        del parts, best_parts, of_peptides
+        res_diag: dict[str, Any] = dict(res_diags_all[0]) if len(res_diags_all) == 1 else {
+            "per_run": res_diags_all,
+            "n_rows_peaks": int(sum(d["n_rows_peaks"] for d in res_diags_all)),
+            "used_rescoring": any(d["used_rescoring"] for d in res_diags_all),
+            "converged": all(d["converged"] for d in res_diags_all),
+        }
+        res_diag["protein_prior"] = prior_diag
+
+        # Vectorized interference-weighted cross-run precursor quant -> MaxLFQ protein roll-up
+        prot_mat, cnt_mat, norm_shifts = _quantify_dia_proteins(precs, run_ids, fdr, n_threads=n_threads)
+
+        run_obs = pd.DataFrame(run_meta_rows).set_index("run_id")
+        run_obs["norm_shift_log2"] = run_obs.index.map(lambda r: norm_shifts.get(r, 0.0))
+        _attach_design(run_obs, design)
+
+        if ptm_rows_dia:
+            # Fu & Qian (2014) subgroup Multi-Knockoff+ FDR on phospho-bearing DIA precursors
+            entry, run = np.concatenate([e for e, _ in first_looks]), np.repeat(np.arange(len(first_looks)), [e.size for e, _ in first_looks])
+            pair, rank, peptide, _ = of_rows(entry)
+            is_t, told = rank == 0, odds(np.concatenate([standing for _, standing in first_looks]), peptide)
+            k = np.flatnonzero(np.isin(pair, np.fromiter(pair_phos_info.keys(), dtype=np.int64, count=len(pair_phos_info))))
+            key_q_d = {}
             if k.size:
-                seen = k[np.flatnonzero(_fast_collapse_and_fdr(rows["own_score"][k], rank[k] == 0, peptide[k], cell[k], m, n_il * (m + 1), n_il)[1])]
-                here = infer_protein_groups(rows["own_score"][seen], rank[seen].astype(np.int32), peptide[seen].astype(np.int32), off_p, ids_p_arr, all_prots, m, n_threads, complete=True)
-                rows["run_protein_q"][k] = here.attested_q_of(peptide[k], rank[k], groups)
-        best_here = for_peptides[e] & (best_run[e] == r)
-        best_called = (precursor_q[e] <= fdr) & (best_run[e] == r)
-        for listed, which in ((parts, (rows["run_precursor_q"] <= 0.5) | best_here | best_called), (best_parts, best_here)):      # a list that goes further holds more wrong rows than right ones
-            k = np.flatnonzero(which)
-            listed.append({name: v[k] for name, v in rows.items()})
-        rec_r["strips"] = rec_r["ms1_scans"] = rec_r["cells"] = rec_r["mobility"] = rec_r["by_peptide"] = None
-    if others is not None:
-        runs_diag.update(others.info)
-    del others, best_run, for_peptides
-    precs = table(_join_dia_winners(parts))
-    of_peptides = _join_dia_winners(best_parts)
-    k = np.lexsort((-of_peptides["score"], peptide_q[of_peptides["prec_idx"]]))
-    peptides = table({name: v[k] for name, v in of_peptides.items()})
-    del parts, best_parts, of_peptides
-    res_diag: dict[str, Any] = dict(res_diags_all[0]) if len(res_diags_all) == 1 else {
-        "per_run": res_diags_all,
-        "n_rows_peaks": int(sum(d["n_rows_peaks"] for d in res_diags_all)),
-        "used_rescoring": any(d["used_rescoring"] for d in res_diags_all),
-        "converged": all(d["converged"] for d in res_diags_all),
-    }
-    res_diag["protein_prior"] = prior_diag
+                q_k = np.maximum(precursor_q[entry[k]], collapse_and_fdr(told[k], is_t[k], pair[k], entry[k].astype(np.int64), m)[0])
+                wrong_k = np.maximum(match_error(told, is_t, m)[k], match_error(told[k], is_t[k], m))
+                for r, gone in enumerate(moved):
+                    q_k[(run[k] == r) & np.isin(entry[k], gone)] = 1.0          # its phosphates were placed at the peak of the first look
+                key_q_d = dict(zip(zip(run[k].tolist(), entry[k].tolist()), zip(q_k.tolist(), told[k].tolist(), wrong_k.tolist())))
+            for rec in ptm_rows_dia:
+                row = rec["row"]
+                row["spectrum_q"], row["score"], row["match_error"] = key_q_d.get((row["_canon_ri"], row["prec_idx"]), (1.0, 0.0, 1.0))
+                row["precursor_q"] = row["spectrum_q"]
+            loc_rows_d = finalize_phospho_localization(ptm_rows_dia, fdr=fdr, flr=flr)
+            for lr_row in loc_rows_d:
+                orig_rid = lr_row.pop("_orig_run_id", None)
+                lr_row.pop("_canon_ri", None)
+                if orig_rid is not None:
+                    lr_row["run_id"] = orig_rid
+            ptm_df_d = pd.DataFrame(loc_rows_d)
+        else:
+            ptm_df_d = pd.DataFrame(columns=_EMPTY_PTM_COLS)
 
-    # Vectorized interference-weighted cross-run precursor quant -> MaxLFQ protein roll-up
-    prot_mat, cnt_mat, norm_shifts = _quantify_dia_proteins(precs, run_ids, fdr, n_threads=n_threads)
+        diag = {
+            "mode": "dia",
+            "n_library_precursors_total": int(library.n_prec),
+            "n_decoys_per_target": m,
+            "total_wall_s": round(time.perf_counter() - t0, 3),
+            "calibration": cal_diags,
+            "rescoring": res_diag,
+            "across_runs": runs_diag,
+            "converged": bool(res_diag.get("converged", True)),
+            "nan_count": int(sum(np.isnan(v).sum() for v in (precs["score"], all_told, q_x))),
+            "inf_count": int(sum(np.isinf(v).sum() for v in (precs["score"], all_told, q_x))),
+            "cap_hit": not bool(res_diag.get("converged", True)),
+            "fdr_target": float(fdr),
+            "flr_target": float(flr),
+        }
+        return CupellaResult(
+            mode="dia", psms=precs, peptides=peptides, proteins=proteins,
+            ptm_sites=ptm_df_d, protein_matrix=prot_mat, precursor_counts=cnt_mat,
+            run_metadata=run_obs, diagnostics=diag,
+        )
 
-    run_obs = pd.DataFrame(run_meta_rows).set_index("run_id")
-    run_obs["norm_shift_log2"] = run_obs.index.map(lambda r: norm_shifts.get(r, 0.0))
-    _attach_design(run_obs, design)
-
-    if ptm_rows_dia:
-        # Fu & Qian (2014) subgroup Multi-Knockoff+ FDR on phospho-bearing DIA precursors
-        entry, run = np.concatenate([e for e, _ in first_looks]), np.repeat(np.arange(len(first_looks)), [e.size for e, _ in first_looks])
-        pair, rank, peptide, _ = of_rows(entry)
-        is_t, told = rank == 0, odds(np.concatenate([standing for _, standing in first_looks]), peptide)
-        k = np.flatnonzero(np.isin(pair, np.fromiter(pair_phos_info.keys(), dtype=np.int64, count=len(pair_phos_info))))
-        key_q_d = {}
-        if k.size:
-            q_k = np.maximum(precursor_q[entry[k]], collapse_and_fdr(told[k], is_t[k], pair[k], entry[k].astype(np.int64), m)[0])
-            wrong_k = np.maximum(match_error(told, is_t, m)[k], match_error(told[k], is_t[k], m))
-            for r, gone in enumerate(moved):
-                q_k[(run[k] == r) & np.isin(entry[k], gone)] = 1.0          # its phosphates were placed at the peak of the first look
-            key_q_d = dict(zip(zip(run[k].tolist(), entry[k].tolist()), zip(q_k.tolist(), told[k].tolist(), wrong_k.tolist())))
-        for rec in ptm_rows_dia:
-            row = rec["row"]
-            row["spectrum_q"], row["score"], row["match_error"] = key_q_d.get((row["_canon_ri"], row["prec_idx"]), (1.0, 0.0, 1.0))
-            row["precursor_q"] = row["spectrum_q"]
-        loc_rows_d = finalize_phospho_localization(ptm_rows_dia, fdr=fdr, flr=flr)
-        for lr_row in loc_rows_d:
-            orig_rid = lr_row.pop("_orig_run_id", None)
-            lr_row.pop("_canon_ri", None)
-            if orig_rid is not None:
-                lr_row["run_id"] = orig_rid
-        ptm_df_d = pd.DataFrame(loc_rows_d)
-    else:
-        ptm_df_d = pd.DataFrame(columns=_EMPTY_PTM_COLS)
-
-    diag = {
-        "mode": "dia",
-        "n_library_precursors_total": int(library.n_prec),
-        "n_decoys_per_target": m,
-        "total_wall_s": round(time.perf_counter() - t0, 3),
-        "calibration": cal_diags,
-        "rescoring": res_diag,
-        "across_runs": runs_diag,
-        "converged": bool(res_diag.get("converged", True)),
-        "nan_count": int(sum(np.isnan(v).sum() for v in (precs["score"], all_told, q_x))),
-        "inf_count": int(sum(np.isinf(v).sum() for v in (precs["score"], all_told, q_x))),
-        "cap_hit": not bool(res_diag.get("converged", True)),
-        "fdr_target": float(fdr),
-        "flr_target": float(flr),
-    }
-    return CupellaResult(
-        mode="dia", psms=precs, peptides=peptides, proteins=proteins,
-        ptm_sites=ptm_df_d, protein_matrix=prot_mat, precursor_counts=cnt_mat,
-        run_metadata=run_obs, diagnostics=diag,
-    )
-
+    finally:
+        if spill is not None:
+            spill.close()
 
 def _quantify_dia_proteins(
     precs: pd.DataFrame,
@@ -4157,9 +4371,9 @@ def _quantify_dia_proteins(
         with np.errstate(divide="ignore"):
             prot_arr = np.where(total > 0.0, np.log2(total), np.nan)[:, None]
     else:
-        first_row = np.append(np.flatnonzero(np.concatenate(([True], (pidx[1:] != pidx[:-1]) | (group[1:] != group[:-1])))), group.size)
+        first_row = np.concatenate([np.flatnonzero(np.concatenate(([True], (pidx[1:] != pidx[:-1]) | (group[1:] != group[:-1])))), [group.size]])
         of_row = group[first_row[:-1]]
-        prot_arr = ext.transition_maxlfq(ridx, area, survey, first_row, np.append(np.flatnonzero(np.concatenate(([True], of_row[1:] != of_row[:-1]))), of_row.size), n_runs, int(max(1, n_threads)))
+        prot_arr = ext.transition_maxlfq(ridx, area, survey, first_row, np.concatenate([np.flatnonzero(np.concatenate(([True], of_row[1:] != of_row[:-1]))), [of_row.size]]), n_runs, int(max(1, n_threads)))
 
     pg_names = pg_uniques.tolist()
     df_mat = pd.DataFrame(prot_arr, index=pg_names, columns=run_ids)

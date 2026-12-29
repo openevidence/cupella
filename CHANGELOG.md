@@ -2,6 +2,20 @@
 
 All notable changes to CUPELLA are documented in this file.
 
+## [0.17.0] - 2026-12-29
+
+### Added
+- **Lossless 4D Bruker `timsTOF diaPASEF` `PackedRun` (`tims_reader.hpp`, `elution.hpp`, `dia_core.hpp`, `ptm_core.hpp`, `tims.py`):** Demand-paged delta-encoded 4D peak storage with full MS1 survey `stub` (`0.0`-ULP unit-test parity on a simulated 4D run across `ms1_area`, `rank_score`, `score`, `xic_area`, `ms1_ppm`, and `precursor_q`, plus equal benchmark summaries), cutting 4-run 200 ng HeLa `diaPASEF` peak RAM `1.81×` (`13857.1 -> 7637.6 MiB`, `-6.07 GiB`) and taking `12.8%` less time (`561.3 -> 489.5 s`, `1.15×` faster; `73,185 -> 73,185` precursors, `6,961 -> 6,961` protein groups).
+- **Multi-run disk-backed streaming (`engine.py`, `mzml_reader.hpp`):** `_CohortSpillStore` (`win_tag`, `tarea_tag`, `part_tags`, `stream_join` wrapped in `try/finally spill.close()`), RAII binary `SpectraRun` scratch spill (`save_spectra_run`/`load_spectra_run` supporting both non-FAIMS and FAIMS runs with strict bounds & structural invariant checks), unique-category `pd.Categorical` string columns, and `ext.give_back_memory()` (`malloc_trim(0)`). Loading one 2 h HeLa DIA mzML file `2`, `6`, and `12` times yields a `1.80×` flatter `2 -> 12` load memory slope (`81.44 -> 45.28 MiB/load`; `2 -> 6` grows `53.3 -> 96.1 MiB/load` with `+84.9 MiB` higher peak RSS at `6` loads, and `6 -> 12` grows `100.2 -> 11.4 MiB/load`), saving `-448.0 MiB` (`6787.7 -> 6339.6 MiB`) and `-204.3 s` (`10.0%` less time, `2042.0 -> 1837.7 s`) at `12` loads and `-0.86 GiB` on `aif_6run` (`12731.4 -> 11848.1 MiB`).
+- **Zero-ULP C++20/AVX-512 DIA kernels (`spec_net.hpp`, `spectrum_model.hpp`, `evidence_core.hpp`, `hgb_core.hpp`, `dia_core.hpp`, `mzml_reader.hpp`):** `6×64` register-tiled `bonds_fwd` & `forward_batch_peptides`, L1-tiled `score_judge_indexed` + `HeapTree4` + 16-core `Walk::fit` + `start_compact` + `avx512f` `best_split_col`, continuous work-bounded DIA wavefront (`wave_prec_budget = 4 * nt * 2048`) with `O(1)` RT bin skip and parallel `0.1-Da` NNLS, `std::bit_cast<uint32_t>` `unique_base_cols_f32`, exact-`NaN` `multi_knockoff_paired_dense_cpp`, and `16 MiB` parallel `read_mzml` — running `21` of `23` DIA searches faster (`2` within `0.05 s`; up to `12.8%` less time; `8 / 23` DDA faster, `15 / 23` slower) with equal counts and rounded summaries (`0 / 307` result-metric diffs) across all `26 / 26` paired receipts.
+
+### Fixed
+- **Blank-run zero-drift invariance (`runs_core.hpp`, `twin.py`):** `RunsPrior::add` skips accumulating empty `!has_pos` blank runs into `sum` and donor pools, guaranteeing exact `0.000000` drift on synthetic cohort matrices when blank runs are appended.
+- **1D `elution_spectra` mobility guard (`bindings.cpp`):** Passing `mobility` on a mobility-empty 1D `SpectraRun` raises a clean `ValueError` instead of dereferencing empty mobility storage.
+- **Numeric safety guards (`dia_core.hpp`):** Restored `int32` peak-count overflow check in `build_mz_inverted_index` (`dia_core.hpp:256`) and `±FLT_MAX` float-range clamps in `candidate_columns`/`pack_dia_hit_row` (`dia_core.hpp:614,661`).
+- **`evidence.least_worth` upper-bound clamp (`evidence.py`):** Clamps `searchsorted` index cleanly at `share >= 1.0`.
+- **`numpy 2.6.0` compatibility:** Replaced all `np.append` calls across `src/` and `tests/` with bit-exact `np.concatenate` (`0` remaining calls).
+
 ## [0.16.0] - 2026-12-28
 
 ### Added

@@ -187,7 +187,7 @@ struct Scratch {
     }
 };
 
-// Branchless [4/4] rational Pade GELU forward & exact quotient-rule backward (0 libm calls, global max_abs_err = 1.26e-5).
+// Branchless [4/4] rational Pade GELU forward & exact quotient-rule backward (0 libm calls, global max_abs_err = 1.32e-5).
 inline float gelu_fwd(float x) noexcept {
     const float raw_u = x * 0.7071067811865475f;
     if (raw_u <= -3.70f) return 0.0f;

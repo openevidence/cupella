@@ -1,8 +1,8 @@
-# CUPELLA 0.16.0 — Method & Source Pointer Map
+# CUPELLA 0.17.0 — Method & Source Pointer Map
 
-- **Version:** `0.16.0`
-- **`HEAD:src` tree:** `5b8f749c9f2f1f9fbb17cd93b5ba23988779caf0` (`51` files under `src/`: `19` Python, `32` C++20 `_core` files)
-- **`src_sha256`:** `7640b37793124a34ce97b4de121dda244a21fc09487f54e9fb730a128ef4dea1`
+- **Version:** `0.17.0`
+- **`HEAD:src` tree:** `c5b4d69394569552e2b660ca8b3ea4479e3f1014` (`51` files under `src/`: `19` Python, `32` C++20 `_core` files)
+- **`src_sha256`:** `fd5524a9b38bc3b7321cb3e68f3800b34f7b216828ffe174523a300b595929b4`
 
 ## Core Architecture & Exact Symbol Pointers
 
@@ -26,20 +26,20 @@
 - `src/cupella/_core/survey_core.hpp:294` — `survey_at`: peak-climbing MS1 apex quantification at identified retention times.
 
 ### 3. Unified DIA Extraction, Inverted m/z Index, Promise Gate & Compact Per-Run Storage
-- `src/cupella/_core/dia_core.hpp:172` — `MzInvertedIndex`: 10 ppm bucketed inverted m/z peak index with finite/positive filtering.
-- `src/cupella/_core/dia_core.hpp:497` — `DiaRunIndex`: strip-level inverted MS2 & MS1 cache with conditional `SpectraRun` lifetime for 4D ion mobility.
-- `src/cupella/_core/dia_core.hpp:631` — `CandidateGate`: 3-look early candidate pruning interface.
-- `src/cupella/_core/dia_core.hpp:674` — `score_dia_strip_cached`: single-strip XIC extraction, co-elution, MS1, XBY, and NNLS scoring.
-- `src/cupella/_core/dia_core.hpp:2838` — `score_dia_all_strips_packed`: parallel packed DIA strip extraction (single-strip cache bound on mobility runs).
-- `src/cupella/_core/dia_core.hpp:4794` — `transition_maxlfq`: row-packed compact-storage C++20 MaxLFQ protein roll-up (raw spectra released after extraction; cohort peak RAM grows `30 MiB/run` from 4 to 12 runs and `527 MiB/run` from 1 to 4 (measured in 0.14.0)).
-- `src/cupella/_core/elution.hpp:154` — `take_spectra`: compact elution-window spectrum slicer.
+- `src/cupella/_core/dia_core.hpp:174` — `MzInvertedIndex`: 10 ppm bucketed inverted m/z peak index with finite/positive filtering.
+- `src/cupella/_core/dia_core.hpp:518` — `DiaRunIndex`: strip-level inverted MS2 & MS1 cache with conditional `SpectraRun` lifetime for 4D ion mobility.
+- `src/cupella/_core/dia_core.hpp:676` — `CandidateGate`: 3-look early candidate pruning interface.
+- `src/cupella/_core/dia_core.hpp:719` — `score_dia_strip_cached`: single-strip XIC extraction, co-elution, MS1, XBY, and NNLS scoring.
+- `src/cupella/_core/dia_core.hpp:2980` — `score_dia_all_strips_packed`: parallel packed DIA strip extraction (single-strip cache bound on mobility runs).
+- `src/cupella/_core/dia_core.hpp:5129` — `transition_maxlfq`: row-packed compact-storage C++20 MaxLFQ protein roll-up (raw spectra released after extraction; multi-run disk-backed spill cuts repeated-HeLa memory slope to `45.28 MiB/load` over 2->12 loads (`96.1` over 2->6, `11.4` over 6->12) in 0.17.0).
+- `src/cupella/_core/elution.hpp:218` — `take_spectra`: compact elution-window spectrum slicer.
 
 ### 4. Unified Single-Judge Rescoring, Empirical-Bayes Protein Prior & Multi-Knockoff+ FDR
 - `src/cupella/evidence.py:17` — `Judge`: unified calibrated evidence scorer (monotone additive main effects + Horvitz-Thompson weighted HGB interaction residual).
-- `src/cupella/evidence.py:77` — `learn_promise`: strictly fold-isolated 3-look `Promise` gate trainer.
-- `src/cupella/_core/evidence_core.hpp:323` — `fit_evidence`: exact radix-sorted quantile placement, empirical-Bayes Newton solver, and SplitMix64 IEEE-754 content hash.
-- `src/cupella/_core/evidence_core.hpp:510` — `PromiseGate`: label-free running log-odds candidate gate.
-- `src/cupella/_core/hgb_core.hpp:526` — `FlatForest`: weighted histogram gradient boosting with equal-value tie-block quantile merging and full-column content-hash subsampling.
+- `src/cupella/evidence.py:85` — `learn_promise`: strictly fold-isolated 3-look `Promise` gate trainer.
+- `src/cupella/_core/evidence_core.hpp:333` — `fit_evidence`: exact radix-sorted quantile placement, empirical-Bayes Newton solver, and SplitMix64 IEEE-754 content hash.
+- `src/cupella/_core/evidence_core.hpp:958` — `PromiseGate`: label-free running log-odds candidate gate.
+- `src/cupella/_core/hgb_core.hpp:527` — `FlatForest`: weighted histogram gradient boosting with equal-value tie-block quantile merging and full-column content-hash subsampling.
 - `src/cupella/prior.py:42` — `ScoreRatio`: non-parametric isotonic score-to-LLR converter.
 - `src/cupella/prior.py:145` — `MatchOdds`: cross-fitted connected-component protein-prior & score-ratio learner.
 - `src/cupella/_core/prior_core.hpp:320` — `score_ratio`: PAVA isotonic LLR solver with lower decoy-bulk anchor `max(fitted_ratio, -log(1 + m * below.rows))` floored at `-log(1 + m * below.rows)` (`prior_core.hpp:496`).
@@ -47,24 +47,24 @@
 - `src/cupella/fdr.py:334` — `infer_protein_groups`: picked parsimony protein-group inference with complete-space pruning support.
 
 ### 5. Pipeline Orchestration, Readers, Calibration, Mobility, Own-Library & Quant
-- `src/cupella/engine.py:455` — `_odds_without_a_law`: OOF empirical log-odds with `m * n_searched` denominator and bounded `1e-4 * tanh` tie-breaker.
-- `src/cupella/engine.py:1827` — `_precursors_by_run`: cross-run DDA MS1 quantification & survey transfer driver.
-- `src/cupella/engine.py:2956` — `_reference`: fingerprint tie-broken reference run selector for multi-run library-free DIA.
-- `src/cupella/engine.py:2832` — `_search_directly`: library-free DIA direct spectrum unmixing and peptide search.
-- `src/cupella/engine.py:3129` — `_search_dia_pipeline`: streaming per-run extraction, pre-pruning fragment competition, experiment-wide precursor list, and cross-run `look_again`.
-- `src/cupella/engine.py:1462` — `_search_dda_pipeline`: DDA search, rescoring, protein grouping, and MS1/TMT quantification.
-- `src/cupella/engine.py:4253` — `search`: unified public entry point across DDA, DIA, library-free DIA, PTM, TMT, and 4D timsTOF.
+- `src/cupella/engine.py:457` — `_odds_without_a_law`: OOF empirical log-odds with `m * n_searched` denominator and bounded `1e-4 * tanh` tie-breaker.
+- `src/cupella/engine.py:1829` — `_precursors_by_run`: cross-run DDA MS1 quantification & survey transfer driver.
+- `src/cupella/engine.py:3056` — `_reference`: fingerprint tie-broken reference run selector for multi-run library-free DIA.
+- `src/cupella/engine.py:2932` — `_search_directly`: library-free DIA direct spectrum unmixing and peptide search.
+- `src/cupella/engine.py:3229` — `_search_dia_pipeline`: streaming per-run extraction, pre-pruning fragment competition, experiment-wide precursor list, and cross-run `look_again`.
+- `src/cupella/engine.py:1464` — `_search_dda_pipeline`: DDA search, rescoring, protein grouping, and MS1/TMT quantification.
+- `src/cupella/engine.py:4467` — `search`: unified public entry point across DDA, DIA, library-free DIA, PTM, TMT, and 4D timsTOF.
 - `src/cupella/calibration.py:26` — `detect_acquisition_mode`: cyclic-transition & m/z-coverage DIA vs DDA auto-detector (300-window Astral supported).
 - `src/cupella/tims.py:69` — `read_tims`: native Bruker `.d` timsTOF reader with canonical mobility ordering.
-- `src/cupella/_core/tims_reader.hpp:236` — `tims::read`: memory-shrunk 2D TOF-mobility centroiding reader.
-- `src/cupella/_core/mzml_reader.hpp:91` — `canonicalize_run_order`: zero-copy canonical spectrum ordering with mobility tie-breaking.
+- `src/cupella/_core/tims_reader.hpp:405` — `tims::read`: memory-shrunk 2D TOF-mobility centroiding reader.
+- `src/cupella/_core/mzml_reader.hpp:201` — `canonicalize_run_order`: zero-copy canonical spectrum ordering with mobility tie-breaking.
 - `src/cupella/_core/unmix.hpp:150` — `unmix_spectra`: chimeric precursor envelope extraction.
 - `src/cupella/mobility.py:35` — `MobilityModel`: cross-fitted 1/K0 ion-mobility predictor.
 - `src/cupella/own_library.py:424` — `predicted_library`: empirical + learned in-silico library builder.
 - `src/cupella/library.py:197` — `load_tsv_library`: compact TSV spectral library loader.
 - `src/cupella/quant.py:504` — `delayed_normalize_runs`: Rousseeuw–Leroy shortest-half mode EB Fisher-Huber IRLS normalization.
 - `src/cupella/_core/chemistry.hpp:148` — `compute_neutral_mass`: peptide mass and enzyme digestion definitions.
-- `src/cupella/_core/bindings.cpp:1263` — `_cupella_ext`: C++20 pybind11 extension bindings.
+- `src/cupella/_core/bindings.cpp:1289` — `_cupella_ext`: C++20 pybind11 extension bindings.
 
 ### 6. Near-Copy Substitutions, Target-Law Competition & Two-Look Direct DIA (`v0.15.0`)
 - `src/cupella/relatives.py:43` — `weigh`: BLOSUM62 1- and 2-substitution near-copy screening with Sanov binomial KL guard, monotone bisection for exchanged fraction, and sigmoid-damped conditional doubt.
@@ -72,7 +72,7 @@
 - `src/cupella/_core/relatives.hpp:41` — `Exchanges`: BLOSUM62 substitution index with I/L equivalence and bounded ASCII lookup.
 - `src/cupella/_core/relatives.hpp:170` — `Weigher`: parallel C++20 1- and 2-substitution precursor-mass and fragment-spectrum neighbor search.
 - `src/cupella/_core/target_law.hpp:129` — `TargetJudge`: C++20 3-fold empirical-Bayes Multi-Knockoff Fisher-scoring target-score competition law with finite/bounded score filtering.
-- `src/cupella/engine.py:3461` — `_OOFDiaRTModel`: strictly 3-fold out-of-fold Round-0 direct-DIA retention-time calibration.
+- `src/cupella/engine.py:3573` — `_OOFDiaRTModel`: strictly 3-fold out-of-fold Round-0 direct-DIA retention-time calibration.
 - `src/cupella/own_library.py:424` — `predicted_library`: uncapped empirical-library RT/intensity/mobility prediction and library assembly.
 
 ### 7. Self-Attention Fragment Model, Exact PTM Gauge, Shortest-Half Mode Quant & Fast Tiles (0.16.0)
@@ -87,3 +87,12 @@
 - `src/cupella/quant.py:504` — `delayed_normalize_runs`: empirical-Bayes Fisher-weighted cross-run normalization with canonical byte-ordered connected components and symmetric-median MAD Huber IRLS.
 
 
+
+
+### 8. Zero-ULP SIMD Kernels, Multi-Run Disk-Backed Streaming & Lossless 4D PackedRun (`0.17.0`)
+
+- **Register-tiled `SpecConv` & indexed `TargetJudge` / `HGB`:** `src/cupella/_core/spec_net.hpp:185` — `bonds_fwd`, `src/cupella/_core/evidence_core.hpp:676` — `score_judge_indexed`, `src/cupella/_core/hgb_core.hpp:163` — `best_split_col`.
+- **Work-bounded DIA wavefront, `O(1)` RT skip & parallel `read_mzml`:** `src/cupella/_core/dia_core.hpp:2980` — `score_dia_all_strips_packed`, `src/cupella/_core/dia_core.hpp:4085` — `unique_base_cols_f32`, `src/cupella/_core/dia_core.hpp:4417` — `multi_knockoff_paired_dense_cpp`, `src/cupella/_core/mzml_reader.hpp:910` — `save_spectra_run`, `src/cupella/_core/mzml_reader.hpp:951` — `load_spectra_run`.
+- **Multi-run disk-backed streaming:** `src/cupella/engine.py:2788` — `_CohortSpillStore`, `src/cupella/engine.py:2212` — `_build_cat_str`.
+- **Lossless 4D `timsTOF diaPASEF` `PackedRun` & MS1 `stub`:** `src/cupella/_core/tims_reader.hpp:122` — `PackedRun`, `src/cupella/_core/dia_core.hpp:553` — `build_ms1_inverted_index`, `src/cupella/tims.py:69` — `read_tims`.
+- **Blank-run zero-drift `RunsPrior`:** `src/cupella/_core/runs_core.hpp:20` — `RunsPrior`.

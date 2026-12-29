@@ -153,6 +153,32 @@ static py::array_t<T> vec_to_np(const std::vector<T>& v) {
     return arr;
 }
 
+static const tims::PackedRun* packed_source(const py::handle& obj) {
+    return py::isinstance<tims::PackedRun>(obj) ? &obj.cast<const tims::PackedRun&>() : nullptr;
+}
+static const SpectraRun& run_layout(const py::handle& obj, const tims::PackedRun* packed) {
+    return packed ? packed->layout : obj.cast<const SpectraRun&>();
+}
+static py::dict spectrum_metadata(const SpectraRun& r) {
+    py::dict d;
+    d["n_spectra"] = r.n_spectra;
+    d["n_peaks"] = r.offsets.empty() ? 0 : r.offsets.back();
+    d["offsets"] = vec_to_np(r.offsets);
+    d["scan_num"] = vec_to_np(r.scan_num);
+    d["ms_level"] = vec_to_np(r.ms_level);
+    d["rt_min"] = vec_to_np(r.rt_min);
+    d["precursor_mz"] = vec_to_np(r.precursor_mz);
+    d["iso_target"] = vec_to_np(r.iso_target);
+    d["iso_lower"] = vec_to_np(r.iso_lower);
+    d["iso_upper"] = vec_to_np(r.iso_upper);
+    d["precursor_charge"] = vec_to_np(r.precursor_charge);
+    d["parent_spec_idx"] = vec_to_np(r.parent_spec_idx);
+    d["faims_cv"] = vec_to_np(r.faims_cv);
+    d["mobility_lo"] = vec_to_np(r.mobility_lo);
+    d["mobility_hi"] = vec_to_np(r.mobility_hi);
+    return d;
+}
+
 static py::dict run_to_dict(const SpectraRun& r) {
     py::dict d;
     d["n_spectra"] = r.n_spectra;
@@ -1269,6 +1295,14 @@ PYBIND11_MODULE(_cupella_ext, m) {
         malloc_trim(0);
 #endif
     }, py::call_guard<py::gil_scoped_release>());
+    m.def("save_spectra_run", &save_spectra_run, py::arg("run"), py::arg("path"), py::call_guard<py::gil_scoped_release>());
+    m.def("load_spectra_run", &load_spectra_run, py::arg("path"), py::call_guard<py::gil_scoped_release>());
+    m.def("unique_base_cols_f32", [](py::array_t<float, py::array::c_style | py::array::forcecast> X, int n_threads) {
+        if (X.ndim() != 2) throw std::invalid_argument("unique_base_cols_f32: X must be 2D");
+        std::vector<int64_t> keep;
+        { py::gil_scoped_release rel; keep = unique_base_cols_f32(X.data(), static_cast<int64_t>(X.shape(0)), static_cast<int64_t>(X.shape(1)), n_threads); }
+        return vec_to_np(keep);
+    }, py::arg("X"), py::arg("n_threads") = 1);
     m.def("has_openmp", []() {
 #ifdef _OPENMP
         return true;
@@ -1321,16 +1355,57 @@ PYBIND11_MODULE(_cupella_ext, m) {
             return std::vector<float>(r.mobility.begin() + r.offsets[static_cast<size_t>(idx)], r.mobility.begin() + r.offsets[static_cast<size_t>(idx) + 1]);
         });
 
+    py::class_<tims::PackedRun>(m, "PackedTims")
+        .def(py::init<>())
+        .def_property_readonly("n_spectra", [](const tims::PackedRun& p){ return p.layout.n_spectra; })
+        .def_property_readonly("has_mobility", [](const tims::PackedRun& p){ return !p.layout.offsets.empty() && p.layout.offsets.back() > 0; })
+        .def_property_readonly("mobility_peak", [](const tims::PackedRun& p){ return p.layout.mobility_peak; })
+        .def("metadata", [](const tims::PackedRun& p){ return spectrum_metadata(p.layout); })
+        .def("n_peaks", [](const tims::PackedRun& p){ return p.layout.offsets.empty() ? int64_t(0) : p.layout.offsets.back(); })
+        .def("packed_bytes", [](const tims::PackedRun& p){
+            size_t n = 0; for (const auto& page : p.pages) n += page.words.size() * sizeof(uint32_t) + page.blocks.size() * sizeof(tims::PackedRun::Page::Block); return n;
+        })
+        .def("spectrum_peaks", [](const tims::PackedRun& p, int64_t i){
+            if (i < 0 || static_cast<size_t>(i) >= p.pages.size()) throw std::out_of_range("spectrum index out of range");
+            const auto& page = p.pages[static_cast<size_t>(i)];
+            py::array_t<double> mz(static_cast<py::ssize_t>(page.count));
+            py::array_t<float> intensity(static_cast<py::ssize_t>(page.count));
+            auto* m = mz.mutable_data(); auto* v = intensity.mutable_data();
+            page.each(p.mobility, [&](size_t j, double mass, float signal, float) { m[j] = mass; v[j] = signal; });
+            return py::make_tuple(mz, intensity);
+        })
+        .def("spectrum_mobility", [](const tims::PackedRun& p, int64_t i){
+            if (i < 0 || static_cast<size_t>(i) >= p.pages.size()) throw std::out_of_range("spectrum index out of range");
+            const auto& page = p.pages[static_cast<size_t>(i)];
+            std::vector<float> mobility(page.count);
+            auto* u = mobility.data();
+            page.each(p.mobility, [&](size_t j, double, float, float value) { u[j] = value; });
+            return mobility;
+        });
+
     m.def("read_tims", [](const std::string& path, const std::vector<int64_t>& offset, const std::vector<int32_t>& scans, const std::vector<double>& temperature1, const std::vector<double>& temperature2,
                           const std::vector<double>& scale, const std::vector<double>& mobility, const std::vector<int32_t>& piece_frame, const std::vector<int32_t>& piece_spectrum,
                           const std::vector<int32_t>& piece_from, const std::vector<int32_t>& piece_to,
                           const std::vector<uint8_t>& level, const std::vector<float>& minute, const std::vector<double>& precursor,
-                          const std::vector<double>& lower, const std::vector<double>& upper, const std::vector<int32_t>& charge, const std::array<double, 2>& spread, const std::array<int32_t, 2>& least_points, int64_t n_points, int n_threads) {
+                          const std::vector<double>& lower, const std::vector<double>& upper, const std::vector<int32_t>& charge, const std::array<double, 2>& spread, const std::array<int32_t, 2>& least_points, int64_t n_points, int n_threads, py::args options) -> py::object {
+        if (options.size() > 1) throw std::invalid_argument("expected at most one storage argument");
+        const bool packed = options.size() && options[0].cast<bool>();
         if (scale.size() != 11) throw std::invalid_argument("read_tims: the mass scale has 11 numbers");
         const tims::MassScale s{scale[0], scale[1], scale[2], scale[3], scale[4], scale[5], scale[6], scale[7], scale[8], scale[9], scale[10]};
-        return tims::read({path, offset, scans}, temperature1, temperature2, s, mobility, {piece_frame, piece_spectrum, piece_from, piece_to}, {level, minute, precursor, lower, upper, charge},
-                          {spread[0], spread[1]}, least_points, std::max<int64_t>(0, n_points), n_threads);
-    }, py::call_guard<py::gil_scoped_release>());
+        std::unique_ptr<tims::PackedRun> data;
+        if (packed) data = std::make_unique<tims::PackedRun>();
+        SpectraRun run;
+        {
+            py::gil_scoped_release release;
+            run = tims::read({path, offset, scans}, temperature1, temperature2, s, mobility, {piece_frame, piece_spectrum, piece_from, piece_to}, {level, minute, precursor, lower, upper, charge},
+                          {spread[0], spread[1]}, least_points, std::max<int64_t>(0, n_points), n_threads, data.get());
+        }
+        if (packed) {
+            if (data->layout.offsets.empty() || data->layout.offsets.back() == 0) return py::cast(std::move(data->layout));
+            return py::cast(std::move(data));
+        }
+        return py::cast(std::move(run));
+    });
     m.def("unzstd", [](const std::string& data) {
         std::vector<uint8_t> out;
         zstd::Decoder unpack;
@@ -1364,6 +1439,11 @@ PYBIND11_MODULE(_cupella_ext, m) {
     });
 
     m.def("mobility_slices", &tims::slices, py::arg("run"), py::arg("width"), py::arg("cut_fragments"), py::arg("n_threads") = 0, py::call_guard<py::gil_scoped_release>());
+    m.def("mobility_slices", [](const tims::PackedRun& run, double width, bool cut, int nt) {
+        std::vector<int32_t> ids(run.pages.size());
+        std::iota(ids.begin(), ids.end(), 0);
+        return tims::slices(run.open(ids.data(), int64_t(ids.size()), nt), width, cut, nt);
+    }, py::arg("run"), py::arg("width"), py::arg("cut_fragments"), py::arg("n_threads") = 0, py::call_guard<py::gil_scoped_release>());
     m.def("survey_mobility", [](const SpectraRun& run, ArrC<int32_t> spec_idx, ArrC<double> mz, double tol_ppm) {
         if (mz.size() != spec_idx.size() || run.mobility.size() != run.mz.size()) throw std::invalid_argument("survey_mobility: one m/z per spectrum of a run with mobilities");
         for (py::ssize_t i = 0; i < spec_idx.size(); ++i) if (spec_idx.data()[i] < 0 || spec_idx.data()[i] >= run.n_spectra) throw std::out_of_range("survey_mobility: no such spectrum");
@@ -2225,15 +2305,18 @@ PYBIND11_MODULE(_cupella_ext, m) {
         return join_runs(runs);
     }, py::arg("runs"));
 
-    m.def("elution_spectra", [](const SpectraRun& run, const MatchTable& matches, const ResidueMasses& masses, const FragmentTolerance& tol, double lo, double hi, int reach, double sigma, int n_threads) {
+    m.def("elution_spectra", [](py::object input, const MatchTable& matches, const ResidueMasses& masses, const FragmentTolerance& tol, double lo, double hi, int reach, double sigma, int n_threads, std::optional<ArrC<double>> mobility, double radius) {
+        const auto* packed = packed_source(input);
+        const auto& run = run_layout(input, packed);
         if (reach < 1 || reach > 1024 || !(sigma > 0.0 && std::isfinite(sigma)) || !std::isfinite(lo) || !std::isfinite(hi)) throw std::invalid_argument("elution_spectra: reach in [1, 1024], finite positive sigma, and finite m/z bounds required");
         const MatchBatch b = matches.view(run);
         ElutionSpectra e;
-        { py::gil_scoped_release rel; e = elution_spectra(run, b, masses, tol, lo, hi, reach, sigma, n_threads); }
+        if (mobility && (mobility->size() != b.n || !(radius > 0.0 && std::isfinite(radius)) || (!packed && run.mobility.size() != run.mz.size()))) throw std::invalid_argument("elution_spectra: one mobility per match on a run with mobilities and a positive radius required");
+        { py::gil_scoped_release rel; e = elution_spectra(run, b, masses, tol, lo, hi, reach, sigma, n_threads, mobility ? mobility->data() : nullptr, radius, packed); }
         py::array_t<float> profile(std::vector<py::ssize_t>{static_cast<py::ssize_t>(b.n), static_cast<py::ssize_t>(2 * reach + 1)});
         std::copy(e.profile.begin(), e.profile.end(), profile.mutable_data());
         return py::make_tuple(std::move(e.spectra), vec_to_np(e.agreement), profile);
-    }, py::arg("run"), py::arg("matches"), py::arg("masses"), py::arg("tol"), py::arg("lo"), py::arg("hi"), py::arg("reach"), py::arg("sigma"), py::arg("n_threads") = 0);
+    }, py::arg("run"), py::arg("matches"), py::arg("masses"), py::arg("tol"), py::arg("lo"), py::arg("hi"), py::arg("reach"), py::arg("sigma"), py::arg("n_threads") = 0, py::arg("mobility") = py::none(), py::arg("radius") = 0.0);
 
     // Regression trees on top of the scores of a simpler model; kept while held-out rows confirm them.
     py::class_<BoostedRegression>(m, "BoostedRegression")
@@ -2846,7 +2929,7 @@ PYBIND11_MODULE(_cupella_ext, m) {
         });
 
     m.def("build_xic_filtered_dia_ptm_run", [](
-        const SpectraRun& run,
+        py::object input,
         const std::vector<int32_t>& req_spec_idx,
         const std::vector<std::string>& req_seqs,
         const std::vector<int32_t>& req_charges,
@@ -2858,11 +2941,13 @@ PYBIND11_MODULE(_cupella_ext, m) {
         double tol_ppm, double shift_ppm, int half_w_scans,
         bool include_pala, bool static_carbam_c, int n_threads
     ) {
+        const auto* packed = packed_source(input);
+        const auto& run = run_layout(input, packed);
         py::gil_scoped_release rel;
         return build_xic_filtered_dia_ptm_run(
             run, req_spec_idx, req_seqs, req_charges, req_k_phospho,
             req_fpos, req_fmass, req_win_idx, win_scans_list, tol_ppm, shift_ppm,
-            half_w_scans, include_pala, static_carbam_c, n_threads
+            half_w_scans, include_pala, static_carbam_c, n_threads, packed
         );
     });
 
@@ -3040,12 +3125,14 @@ PYBIND11_MODULE(_cupella_ext, m) {
         .def("n_ms1", [](const DiaRunIndex& r) { return r.ms1_idx.n_scans; });
 
     m.def("build_dia_run_index", [](
-        const SpectraRun& run,
+        py::object input,
         py::array_t<int32_t, py::array::c_style | py::array::forcecast> ms1_scans,
         const py::list& strip_scans_list,
         const py::list& strip_parity_list,
         int n_threads
     ) {
+        const auto* packed = packed_source(input);
+        const auto& run = run_layout(input, packed);
         const size_t ns = strip_scans_list.size();
         std::vector<py::array_t<int32_t, py::array::c_style | py::array::forcecast>> sc_hold;
         std::vector<py::array_t<int8_t, py::array::c_style | py::array::forcecast>> pa_hold;
@@ -3065,11 +3152,11 @@ PYBIND11_MODULE(_cupella_ext, m) {
         DiaRunIndex index;
         {
             py::gil_scoped_release rel;
-            index = build_dia_run_index(run, ms1_scans.data(), static_cast<int64_t>(ms1_scans.size()), sc_ptrs, sc_lens, pa_ptrs, n_threads);
+            index = build_dia_run_index(run, ms1_scans.data(), static_cast<int64_t>(ms1_scans.size()), sc_ptrs, sc_lens, pa_ptrs, n_threads, packed);
         }
-        const bool looks_into_run = index.run != nullptr;
+        const bool looks_into_run = (index.run != nullptr) || (index.packed != nullptr);
         py::object out = py::cast(std::move(index));
-        if (looks_into_run) py::detail::keep_alive_impl(out, py::cast(&run, py::return_value_policy::reference));      // others own their spectra, and the run can go
+        if (looks_into_run) py::detail::keep_alive_impl(out, input);
         return out;
     }, py::arg("run"), py::arg("ms1_scans"), py::arg("strip_scans_list"),
        py::arg("strip_parity_list"), py::arg("n_threads") = 0);
@@ -3251,10 +3338,15 @@ PYBIND11_MODULE(_cupella_ext, m) {
         int max_iter, double lr, double l2_reg,
         int max_depth, int max_leaf_nodes, int min_samples_leaf,
         uint64_t seed, int n_threads, std::optional<py::array_t<double, py::array::c_style | py::array::forcecast>> start, double columns,
-        std::optional<py::array_t<float, py::array::c_style | py::array::forcecast>> weight
+        std::optional<py::array_t<float, py::array::c_style | py::array::forcecast>> weight,
+        bool start_is_compact
     ) {
         const auto mv = validate_hgb_matrices(X_base, X_dyn, "fit_hgb_indexed_cpp");
-        if (start) validate_hgb_1d_len(*start, mv.n_rows, "start", "fit_hgb_indexed_cpp");
+        if (start) {
+            if (!start_is_compact && start->ndim() == 1 && start->size() == fit_idx.size() && fit_idx.size() != mv.n_rows)
+                start_is_compact = true;
+            validate_hgb_1d_len(*start, start_is_compact ? static_cast<int64_t>(fit_idx.size()) : mv.n_rows, "start", "fit_hgb_indexed_cpp");
+        }
         if (weight) validate_hgb_1d_len(*weight, static_cast<int64_t>(fit_idx.size()), "weight", "fit_hgb_indexed_cpp");
         validate_hgb_row_idx(fit_idx, mv.n_rows, true, "fit_idx", "fit_hgb_indexed_cpp");
         validate_hgb_1d_len(y_fit, static_cast<int64_t>(fit_idx.size()), "y_fit", "fit_hgb_indexed_cpp");
@@ -3268,7 +3360,7 @@ PYBIND11_MODULE(_cupella_ext, m) {
                 fit_idx.data(), y_fit.data(), static_cast<int32_t>(fit_idx.size()),
                 col_map.data(), static_cast<int32_t>(col_map.size()),
                 max_iter, lr, l2_reg, max_depth, max_leaf_nodes, min_samples_leaf, seed, n_threads,
-                start ? start->data() : nullptr, columns, weight ? weight->data() : nullptr
+                start ? start->data() : nullptr, columns, weight ? weight->data() : nullptr, start_is_compact
             );
         }
         return py::make_tuple(
@@ -3276,7 +3368,7 @@ PYBIND11_MODULE(_cupella_ext, m) {
             vec_to_np(mdl.value), vec_to_np(mdl.left), vec_to_np(mdl.right),
             vec_to_np(mdl.is_leaf), vec_to_np(mdl.miss_left), mdl.baseline
         );
-    }, py::arg("X_base"), py::arg("X_dyn"), py::arg("fit_idx"), py::arg("y_fit"), py::arg("col_map"), py::arg("max_iter"), py::arg("lr"), py::arg("l2_reg"), py::arg("max_depth"), py::arg("max_leaf_nodes"), py::arg("min_samples_leaf"), py::arg("seed"), py::arg("n_threads"), py::arg("start") = py::none(), py::arg("columns") = 1.0, py::arg("weight") = py::none());
+    }, py::arg("X_base"), py::arg("X_dyn"), py::arg("fit_idx"), py::arg("y_fit"), py::arg("col_map"), py::arg("max_iter"), py::arg("lr"), py::arg("l2_reg"), py::arg("max_depth"), py::arg("max_leaf_nodes"), py::arg("min_samples_leaf"), py::arg("seed"), py::arg("n_threads"), py::arg("start") = py::none(), py::arg("columns") = 1.0, py::arg("weight") = py::none(), py::arg("start_is_compact") = false);
 
     m.def("fit_evidence", [](py::array_t<float, py::array::c_style | py::array::forcecast> base, py::array_t<float, py::array::c_style | py::array::forcecast> more, py::array_t<int32_t, py::array::c_style | py::array::forcecast> index,
                              py::array_t<float, py::array::c_style | py::array::forcecast> right, py::array_t<int32_t, py::array::c_style | py::array::forcecast> columns, const Evidence* like, int n_threads) {
@@ -3325,6 +3417,40 @@ PYBIND11_MODULE(_cupella_ext, m) {
         }
         return best_it;
     }, py::arg("X_base"), py::arg("X_dyn"), py::arg("it_idx"), py::arg("y_it"), py::arg("iv_idx"), py::arg("y_iv"), py::arg("col_map"), py::arg("step"), py::arg("cap"), py::arg("lr"), py::arg("l2_reg"), py::arg("max_depth"), py::arg("max_leaf_nodes"), py::arg("min_samples_leaf"), py::arg("seed"), py::arg("n_threads"), py::arg("start") = py::none());
+
+    m.def("score_judge_indexed", [](
+        const Evidence& ev_mdl,
+        py::array_t<float, py::array::c_style | py::array::forcecast> X_base,
+        py::array_t<float, py::array::c_style | py::array::forcecast> X_dyn,
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> idx,
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> tree_off,
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> feat_idx,
+        py::array_t<double, py::array::c_style | py::array::forcecast> thresh,
+        py::array_t<double, py::array::c_style | py::array::forcecast> value,
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> left,
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> right,
+        py::array_t<uint8_t, py::array::c_style | py::array::forcecast> is_leaf,
+        py::array_t<uint8_t, py::array::c_style | py::array::forcecast> miss_left,
+        double baseline, double odds, int n_threads
+    ) {
+        const auto mv = validate_hgb_matrices(X_base, X_dyn, "score_judge_indexed");
+        validate_hgb_row_idx(idx, mv.n_rows, false, "idx", "score_judge_indexed");
+        validate_hgb_trees(tree_off, feat_idx, thresh, value, left, right, is_leaf, miss_left, mv.d_b + mv.d_d, "score_judge_indexed");
+        for (int32_t c : ev_mdl.column)
+            if (c < 0 || static_cast<int64_t>(c) >= mv.d_b + mv.d_d)
+                throw std::invalid_argument("score_judge_indexed: evidence column out of bounds");
+        int64_t n_trees = static_cast<int64_t>(tree_off.size()) - 1;
+        std::vector<double> out;
+        {
+            py::gil_scoped_release rel;
+            out = score_judge_indexed(
+                ev_mdl, mv.xb, mv.d_b, mv.xd, mv.d_d, idx.data(), static_cast<int64_t>(idx.size()),
+                tree_off.data(), n_trees, feat_idx.data(), thresh.data(), value.data(),
+                left.data(), right.data(), is_leaf.data(), miss_left.data(), baseline, odds, n_threads
+            );
+        }
+        return vec_to_np(out);
+    });
 
     m.def("score_hgb_trees_indexed", [](
         py::array_t<float, py::array::c_style | py::array::forcecast> X_base,
