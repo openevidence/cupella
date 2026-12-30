@@ -318,7 +318,7 @@ All notable changes to CUPELLA are documented in this file.
 - Aligned package wording from `entrapment-calibrated` to `entrapment-audited` across `pyproject.toml`, `CITATION.cff`, `__init__.py`, `cli.py`, `fdr.py`, and `engine.py`.
 - Added `scikit-learn>=1.3` to core dependencies in `pyproject.toml` and optional `fast-io = ["pyarrow>=12.0"]`.
 - DIA MaxLFQ protein quantification uses the top 6 library transitions (`fa_0..fa_5`) while all 12 contribute to identification scoring and fragment competition, keeping HYE 4-run medians accurate (`Yeast +1.001`, shared `*E. coli* -1.979`) at `0.15–0.50%` missingness.
-- Verified on 4 newly acquired sealed PRIDE holdout runs (`Fig2HeLa_1h_DIA`, `AIF_Yeast_01`, `yeast_ups1_50fmol_r2`, `DDA_HYE_CondA_Alpha_01` FTMS DDA).
+- Verified on 4 newly acquired held-out PRIDE holdout runs (`Fig2HeLa_1h_DIA`, `AIF_Yeast_01`, `yeast_ups1_50fmol_r2`, `DDA_HYE_CondA_Alpha_01` FTMS DDA).
 
 ## [0.1.0] - 2026-12-19
 
