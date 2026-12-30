@@ -61,3 +61,13 @@ CUPELLA reads raw `.mzML`, `.mgf`, or Bruker `.d` files into compact in-memory o
 If you use CUPELLA in published work, please cite [`CITATION.cff`](CITATION.cff).
 
 Licensed under the **Apache-2.0 License**. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+
+```bibtex
+@software{tarashansky2026cupella,
+  author  = {Tarashansky, Alexander and {OpenEvidence}},
+  title   = {CUPELLA: Open-Source, Zero-Tuning, Entrapment-Audited DIA/DDA Mass-Spectrometry Proteomics},
+  year    = {2026},
+  url     = {https://github.com/openevidence/cupella},
+  note    = {Corresponding author: OpenEvidence}
+}
+```
