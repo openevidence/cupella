@@ -1,11 +1,13 @@
 {
   "repo": "openevidence/cupella",
-  "tag": "v0.18.0",
-  "base_tag": "v0.17.0",
-  "base_sha": "e2fcc90d556516018be20a62238fd351a26dad65",
-  "head_src_tree": "22c90395e9f068c2a4e14eff8f63469a064f8903",
-  "src_sha256_v017": "54fc02deefc188973746a1d6b574aafb1314af1934dfdb41e457ac1cea132b6c",
-  "src_sha256_v018": "74abcb0c4da149492fe3ff8eb33a95418ef9d8d5cc6936d360310b3d1a9787dc",
+  "method": "cupella",
+  "version": "0.19.0",
+  "base_tag": "v0.18.0",
+  "base_ref": "aa0b8ec7f3d9b147e4ac527968e9f8f5a59807c5",
+  "base_sha": "aa0b8ec7f3d9b147e4ac527968e9f8f5a59807c5",
+  "base_src_sha256": "74abcb0c4da149492fe3ff8eb33a95418ef9d8d5cc6936d360310b3d1a9787dc",
+  "head_src_tree": "536a21d296333a3502ed89d2f1a3ad347f980505",
+  "head_src_sha256": "75bc273857e80e49e79332c2f7170cbd20640ebbbf4c528598f275a4bb2c3f1b",
   "null_classes": {
     "depth": "present",
     "shuffle": "present",
@@ -3002,22 +3004,22 @@
     },
     {
       "name": "pbx.pxd020586.read_s",
-      "base": 0.18,
-      "head": 0.18,
+      "base": 0.1898,
+      "head": 0.1836,
       "higher_is_better": false,
       "unit": "s"
     },
     {
       "name": "pbx.pxd020586.norm_s",
-      "base": 20.469,
-      "head": 20.469,
+      "base": 20.3344,
+      "head": 0.4633,
       "higher_is_better": false,
       "unit": "s"
     },
     {
       "name": "pbx.pxd020586.da_s",
-      "base": 0.376,
-      "head": 0.376,
+      "base": 0.374,
+      "head": 0.3745,
       "higher_is_better": false,
       "unit": "s"
     },
@@ -3058,22 +3060,22 @@
     },
     {
       "name": "pbx.pxd086832.read_s",
-      "base": 0.015,
-      "head": 0.015,
+      "base": 0.0152,
+      "head": 0.0144,
       "higher_is_better": false,
       "unit": "s"
     },
     {
       "name": "pbx.pxd086832.norm_s",
-      "base": 1.673,
-      "head": 1.673,
+      "base": 1.6708,
+      "head": 0.0253,
       "higher_is_better": false,
       "unit": "s"
     },
     {
       "name": "pbx.pxd086832.da_s",
-      "base": 0.007,
-      "head": 0.007,
+      "base": 0.0066,
+      "head": 0.0079,
       "higher_is_better": false,
       "unit": "s"
     },
@@ -3110,7 +3112,7 @@
     {
       "name": "pbx.null.perm_max_abs_diff",
       "base": 1.4210854715202004e-14,
-      "head": 1.4210854715202004e-14,
+      "head": 1.0658141036401503e-14,
       "higher_is_better": false,
       "unit": "abs",
       "null_class": "shuffle"
@@ -3244,6 +3246,87 @@
       "head": 46316,
       "higher_is_better": true,
       "unit": "count"
+    },
+    {
+      "name": "workflow.quant_500run_60core.norm_10k_x_500_s",
+      "base": 0.158,
+      "head": 0.158,
+      "higher_is_better": false,
+      "unit": "s"
+    },
+    {
+      "name": "workflow.quant_500run_60core.maxlfq_10k_x_500_s",
+      "base": 0.054,
+      "head": 0.054,
+      "higher_is_better": false,
+      "unit": "s"
+    },
+    {
+      "name": "workflow.quant_500run_60core.iwpq_100k_x_500_x_6_s",
+      "base": 2.339,
+      "head": 2.339,
+      "higher_is_better": false,
+      "unit": "s"
+    },
+    {
+      "name": "workflow.quant_500run_60core.total_s",
+      "base": 2.551,
+      "head": 2.551,
+      "higher_is_better": false,
+      "unit": "s"
+    },
+    {
+      "name": "workflow.quant_500run_60core.det_1t_vs_60t_max_diff",
+      "base": 0.0,
+      "head": 0.0,
+      "higher_is_better": false,
+      "unit": "log2"
+    },
+    {
+      "name": "workflow.dia_lossless_mzml_gz.precursors_1pct",
+      "base": 13204,
+      "head": 13204,
+      "higher_is_better": true,
+      "unit": "count"
+    },
+    {
+      "name": "workflow.dia_numpress_slof_gz.rel_diff_precursors",
+      "base": 0.00167,
+      "head": 0.00167,
+      "higher_is_better": false,
+      "unit": "ratio"
+    },
+    {
+      "name": "workflow.dia_hela_acetyl_nterm.unimod1_precursors_1pct",
+      "base": 954,
+      "head": 954,
+      "higher_is_better": true,
+      "unit": "count"
+    },
+    {
+      "name": "workflow.dia_hela_acetyl_nterm.unimod1_entrapments",
+      "base": 0,
+      "head": 0,
+      "higher_is_better": false,
+      "unit": "count"
+    },
+    {
+      "name": "pbx.null.multidonor_pseudobulk_fp_1pct",
+      "base": 0,
+      "head": 0,
+      "higher_is_better": false,
+      "unit": "count",
+      "null_class": "structureless",
+      "n": 500
+    },
+    {
+      "name": "pbx.null.multidonor_pseudobulk_fp_5pct",
+      "base": 0,
+      "head": 0,
+      "higher_is_better": false,
+      "unit": "count",
+      "null_class": "structureless",
+      "n": 500
     }
   ]
 }

@@ -64,9 +64,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sp = sub.add_parser("search", help="Run DDA or DIA search, PTM localization, and MaxLFQ quantification")
-    sp.add_argument("spectra", nargs="+", help="Input .mzML or .mgf file(s), or timsTOF .d folder(s)")
-    sp.add_argument("--fasta", default=None, help="Protein database .fasta")
-    sp.add_argument("--library", default=None, help="Optional spectral library .tsv")
+    sp.add_argument("spectra", nargs="+", help="Input .mzML, .mzML.gz, .mgf, .raw, .wiff file(s), or timsTOF .d folder(s)")
+    sp.add_argument("--fasta", default=None, help="Protein database .fasta or .fasta.gz")
+    sp.add_argument("--library", default=None, help="Optional spectral library .tsv, .tsv.gz, or .parquet")
     sp.add_argument("--mod", action="append", default=None, help="Biological modification (e.g. Oxidation@M, Phospho@STY, Acetyl@N-term, TMT10)")
     sp.add_argument("--label-impurities", default=None, help="Optional isotope table of the TMT lot (TSV or CSV: a row per channel; columns such as -13C, -15N, +15N, +13C, in percent)")
     sp.add_argument("--enzyme", default="trypsin", help="Protease/digestion assay: trypsin (default), semi-tryptic, lysc, chymotrypsin, gluc, aspn, argc, nonspecific/hla, none (the FASTA file lists peptides)")
@@ -78,7 +78,9 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--out", required=True, help="Output directory")
     sp.add_argument("--h5ad", action="store_true", help="Also write protein_matrix.h5ad AnnData")
     sp.add_argument("--save-library", default=None, help="Export the self-trained (or loaded) DIA spectral library to a reusable TSV file")
-    sp.add_argument("--all-rows", action="store_true", help="Write all unfiltered rows to psms.tsv and peptides.tsv (default filters to q <= max(fdr, 0.05))")
+    sp.add_argument("--all-rows", action="store_true", help="Write all unfiltered rows (targets and decoys) to psms.tsv, peptides.tsv, and proteins.tsv")
+    sp.add_argument("--include-decoys", action="store_true", help="Include decoy rows in proteins.tsv (psms.tsv and peptides.tsv retain q <= max(fdr, 0.05) rows including decoys for FDR verification)")
+    sp.add_argument("--export", default=None, help="Comma-separated downstream export formats: diann,msstats,mzid")
 
     np_sp = sub.add_parser("normalize", help="Normalize a proteomics .pbx matrix via shortest-half EB cross-run normalization")
     np_sp.add_argument("pbx", help="Input .pbx file path or HTTP(S) Range URL")
@@ -98,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     df_sp.add_argument("--group-b", default=None, help="Reference group label (default: second largest group)")
     df_sp.add_argument("--no-normalize", action="store_true", help="Skip delayed_normalize_runs before testing")
     df_sp.add_argument("--within-run", action="store_true", help="Stratify contrasts within cell/run instrument runs")
+    df_sp.add_argument("--donor-col", default=None, help="Optional obs column for per-donor pseudobulk aggregation")
     df_sp.add_argument("--out", required=True, help="Output differential abundance TSV path")
     df_sp.add_argument("--allow-non-proteomics", action="store_true", help="Allow .pbx files whose meta.modality != 'proteomics'")
 
@@ -119,6 +122,7 @@ def main(argv: list[str] | None = None) -> int:
     p_df.add_argument("--group-b", default=None)
     p_df.add_argument("--no-normalize", action="store_true")
     p_df.add_argument("--within-run", action="store_true")
+    p_df.add_argument("--donor-col", default=None)
     p_df.add_argument("--out", required=True)
     p_df.add_argument("--allow-non-proteomics", action="store_true")
 
@@ -141,7 +145,12 @@ def main(argv: list[str] | None = None) -> int:
                 decoy_seed=args.decoy_seed,
             )
             out_dir = Path(args.out)
-            res.write(out_dir, write_h5ad=args.h5ad, write_all=args.all_rows)
+            write_kw = {"write_h5ad": args.h5ad, "write_all": args.all_rows}
+            if args.include_decoys:
+                write_kw["include_decoys"] = True
+            if args.export:
+                write_kw["export"] = args.export
+            res.write(out_dir, **write_kw)
             _atomic_write_json(out_dir / "diagnostics.json", res.diagnostics)
             if args.save_library:
                 exported = res.export_own_library(args.save_library)
@@ -190,6 +199,7 @@ def main(argv: list[str] | None = None) -> int:
                 group_b=args.group_b,
                 normalize=not args.no_normalize,
                 within_run=args.within_run,
+                donor_col=args.donor_col,
                 require_proteomics=not args.allow_non_proteomics,
             )
             _atomic_write_tsv(Path(args.out), diff_df.reset_index())

@@ -40,6 +40,7 @@ struct SpectraRun {
     double mobility_peak = 0.0;           // standard deviation of the mobility peak of one ion species
     std::vector<float> mobility_lo;       // range of mobilities that a spectrum covers; empty if not measured
     std::vector<float> mobility_hi;
+    int64_t n_profile_centroided = 0;     // count of MS:1000128 profile spectra centroided on load
 };
 
 // Survey scans by time, one list for every ion mobility voltage: at another voltage a scan shows other ions.
@@ -338,6 +339,192 @@ inline int32_t parse_int(std::string_view sv, int32_t fallback = 0) {
     return static_cast<int32_t>(v);
 }
 
+
+enum class NumpressMode : uint8_t { None = 0, Linear = 1, Pic = 2, Slof = 3 };
+
+inline double numpress_decode_fixed_point(const uint8_t* data) noexcept {
+    uint64_t u = (static_cast<uint64_t>(data[0]) << 56) |
+                 (static_cast<uint64_t>(data[1]) << 48) |
+                 (static_cast<uint64_t>(data[2]) << 40) |
+                 (static_cast<uint64_t>(data[3]) << 32) |
+                 (static_cast<uint64_t>(data[4]) << 24) |
+                 (static_cast<uint64_t>(data[5]) << 16) |
+                 (static_cast<uint64_t>(data[6]) << 8)  |
+                 static_cast<uint64_t>(data[7]);
+    double fp = 0.0;
+    std::memcpy(&fp, &u, 8);
+    return fp;
+}
+
+inline void numpress_decode_int(
+    const uint8_t* data,
+    size_t& di,
+    size_t max_di,
+    size_t& half,
+    uint32_t& res
+) {
+    if (di >= max_di) throw std::runtime_error("Corrupt MS-Numpress stream: unexpected EOF");
+    uint8_t head = 0;
+    if (half == 0) {
+        head = static_cast<uint8_t>(data[di] >> 4);
+    } else {
+        head = static_cast<uint8_t>(data[di] & 0x0Fu);
+        ++di;
+    }
+    half = 1 - half;
+    res = 0;
+    size_t n = 0;
+    if (head <= 8) {
+        n = head;
+    } else {
+        n = static_cast<size_t>(head - 8);
+        uint32_t mask = 0xF0000000u;
+        for (size_t i = 0; i < n; ++i) {
+            res |= (mask >> (4 * i));
+        }
+    }
+    if (n == 8) return;
+    const size_t need_nibbles = 8 - n;
+    const size_t avail_nibbles = (di < max_di) ? ((max_di - di) * 2 - half) : 0;
+    if (need_nibbles > avail_nibbles) {
+        throw std::runtime_error("Corrupt MS-Numpress stream: truncated integer payload");
+    }
+    for (size_t i = n; i < 8; ++i) {
+        uint8_t hb = 0;
+        if (half == 0) {
+            hb = static_cast<uint8_t>(data[di] >> 4);
+        } else {
+            hb = static_cast<uint8_t>(data[di] & 0x0Fu);
+            ++di;
+        }
+        res |= (static_cast<uint32_t>(hb) << ((i - n) * 4));
+        half = 1 - half;
+    }
+}
+
+inline void decode_numpress_linear(const uint8_t* data, size_t nbytes, std::vector<double>& out) {
+    out.clear();
+    if (nbytes == 0) return;
+    if (nbytes < 8) throw std::runtime_error("Corrupt MS-Numpress Linear array: shorter than 8-byte header");
+    const double fp = numpress_decode_fixed_point(data);
+    if (!std::isfinite(fp) || fp <= 0.0) {
+        throw std::runtime_error("Corrupt MS-Numpress Linear array: fixed-point scale must be finite and positive");
+    }
+    if (nbytes == 8) return;
+    if (nbytes < 12) throw std::runtime_error("Corrupt MS-Numpress Linear array: truncated first value");
+    out.reserve((nbytes - 8) * 2);
+    int64_t ints[3] = {0, 0, 0};
+    uint32_t u1 = static_cast<uint32_t>(data[8]) |
+                  (static_cast<uint32_t>(data[9]) << 8) |
+                  (static_cast<uint32_t>(data[10]) << 16) |
+                  (static_cast<uint32_t>(data[11]) << 24);
+    ints[1] = static_cast<int64_t>(u1);
+    out.push_back(static_cast<double>(ints[1]) / fp);
+    if (nbytes == 12) return;
+    if (nbytes < 16) throw std::runtime_error("Corrupt MS-Numpress Linear array: truncated second value");
+    uint32_t u2 = static_cast<uint32_t>(data[12]) |
+                  (static_cast<uint32_t>(data[13]) << 8) |
+                  (static_cast<uint32_t>(data[14]) << 16) |
+                  (static_cast<uint32_t>(data[15]) << 24);
+    ints[2] = static_cast<int64_t>(u2);
+    out.push_back(static_cast<double>(ints[2]) / fp);
+
+    size_t di = 16, half = 0;
+    while (di < nbytes) {
+        if (di == nbytes - 1 && half == 1 && (data[di] & 0x0Fu) == 0x0u) break;
+        ints[0] = ints[1];
+        ints[1] = ints[2];
+        uint32_t buff = 0;
+        numpress_decode_int(data, di, nbytes, half, buff);
+        const int64_t diff = static_cast<int64_t>(static_cast<int32_t>(buff));
+        const __int128 step = static_cast<__int128>(ints[1]) - static_cast<__int128>(ints[0]);
+        const __int128 extrapol = static_cast<__int128>(ints[1]) + step;
+        const __int128 y128 = extrapol + static_cast<__int128>(diff);
+        constexpr __int128 kI64Min = static_cast<__int128>(std::numeric_limits<int64_t>::min());
+        constexpr __int128 kI64Max = static_cast<__int128>(std::numeric_limits<int64_t>::max());
+        if (extrapol < kI64Min || extrapol > kI64Max || y128 < kI64Min || y128 > kI64Max) {
+            throw std::runtime_error("Corrupt MS-Numpress Linear array: integer extrapolation overflow");
+        }
+        const int64_t y = static_cast<int64_t>(y128);
+        out.push_back(static_cast<double>(y) / fp);
+        ints[2] = y;
+    }
+}
+
+inline void decode_numpress_pic(const uint8_t* data, size_t nbytes, std::vector<double>& out) {
+    out.clear();
+    if (nbytes == 0) return;
+    out.reserve(nbytes * 2);
+    size_t di = 0, half = 0;
+    while (di < nbytes) {
+        if (di == nbytes - 1 && half == 1 && (data[di] & 0x0Fu) == 0x0u) break;
+        uint32_t x = 0;
+        numpress_decode_int(data, di, nbytes, half, x);
+        out.push_back(static_cast<double>(x));
+    }
+}
+
+inline void decode_numpress_slof(const uint8_t* data, size_t nbytes, std::vector<double>& out) {
+    out.clear();
+    if (nbytes == 0) return;
+    if (nbytes < 8) throw std::runtime_error("Corrupt MS-Numpress Slof array: shorter than 8-byte header");
+    if ((nbytes - 8) % 2 != 0) throw std::runtime_error("Corrupt MS-Numpress Slof array: misaligned 16-bit payload");
+    const double fp = numpress_decode_fixed_point(data);
+    if (!std::isfinite(fp) || fp <= 0.0) {
+        throw std::runtime_error("Corrupt MS-Numpress Slof array: invalid fixed-point scale");
+    }
+    const size_t cnt = (nbytes - 8) / 2;
+    out.resize(cnt);
+    for (size_t k = 0; k < cnt; ++k) {
+        const size_t off = 8 + 2 * k;
+        const uint16_t x = static_cast<uint16_t>(data[off] | (static_cast<uint16_t>(data[off + 1]) << 8));
+        out[k] = std::exp(static_cast<double>(x) / fp) - 1.0;
+    }
+}
+
+// Parameter-free 3-point parabolic apex centroiding for MS:1000128 profile spectra
+inline void centroid_profile_spectrum(std::vector<double>& mz, std::vector<double>& inten) {
+    const size_t n = mz.size();
+    if (n < 3) return;
+    std::vector<double> c_mz;
+    std::vector<double> c_in;
+    c_mz.reserve(n / 4 + 1);
+    c_in.reserve(n / 4 + 1);
+    size_t i = 0;
+    while (i < n) {
+        const double yi = inten[i];
+        if (!std::isfinite(yi) || yi <= 0.0) { ++i; continue; }
+        // Handle flat plateau peaks cleanly by collapsing equal-height adjacent points
+        size_t j = i;
+        while (j + 1 < n && inten[j + 1] == yi) ++j;
+        const double y_left = (i > 0 && std::isfinite(inten[i - 1])) ? inten[i - 1] : 0.0;
+        const double y_right = (j + 1 < n && std::isfinite(inten[j + 1])) ? inten[j + 1] : 0.0;
+        if (yi > y_left && yi > y_right) {
+            double apex_mz = 0.5 * (mz[i] + mz[j]);
+            if (i == j && i > 0 && i + 1 < n && y_left > 0.0 && y_right > 0.0 &&
+                std::isfinite(mz[i - 1]) && std::isfinite(mz[i]) && std::isfinite(mz[i + 1])) {
+                const double x0 = mz[i - 1], x1 = mz[i], x2 = mz[i + 1];
+                if (x0 < x1 && x1 < x2) {
+                    const double l0 = std::log(y_left), l1 = std::log(yi), l2 = std::log(y_right);
+                    const double d01 = x1 - x0, d12 = x2 - x1, d02 = x2 - x0;
+                    // Exact 3-point Lagrange parabola vertex on non-uniform m/z grid
+                    const double a = l0 / (d01 * d02) - l1 / (d01 * d12) + l2 / (d12 * d02);
+                    const double b = -l0 * (x1 + x2) / (d01 * d02) + l1 * (x0 + x2) / (d01 * d12) - l2 * (x0 + x1) / (d12 * d02);
+                    if (std::isfinite(a) && std::isfinite(b) && a < -1e-18) {
+                        const double xv = -0.5 * b / a;
+                        if (xv > x0 && xv < x2) apex_mz = xv;
+                    }
+                }
+            }
+            c_mz.push_back(apex_mz);
+            c_in.push_back(yi);
+        }
+        i = j + 1;
+    }
+    mz.swap(c_mz);
+    inten.swap(c_in);
+}
+
 struct RawSpectrum {
     int32_t scan_num = 0;
     uint8_t ms_level = 0;
@@ -348,6 +535,7 @@ struct RawSpectrum {
     double iso_upper_off = 0.0;
     int32_t precursor_charge = 0;
     float faims_cv = std::numeric_limits<float>::quiet_NaN();
+    bool is_profile = false;
     std::string id_str;
     std::vector<std::string> precursor_refs;
     std::vector<double> mz;
@@ -370,6 +558,7 @@ inline void parse_one_spectrum(
     out.iso_upper_off = 0.0;
     out.precursor_charge = 0;
     out.faims_cv = std::numeric_limits<float>::quiet_NaN();
+    out.is_profile = false;
     out.id_str.clear();
     out.precursor_refs.clear();
     out.mz.clear();
@@ -391,6 +580,7 @@ inline void parse_one_spectrum(
     bool is_int = false;
     bool is_64 = true;
     bool is_zlib = false;
+    NumpressMode numpress = NumpressMode::None;
     bool in_precursor = false;
 
     std::vector<double> tmp_mz;
@@ -428,6 +618,10 @@ inline void parse_one_spectrum(
                 out.precursor_mz = parse_double(find_attr(tag, "value"), 0.0);
             } else if (acc == "MS:1000041" && in_precursor && out.precursor_charge == 0) {
                 out.precursor_charge = parse_int(find_attr(tag, "value"), 0);
+            } else if (acc == "MS:1000128") {
+                out.is_profile = true;
+            } else if (acc == "MS:1000127") {
+                out.is_profile = false;
             } else if (in_binary_array) {
                 if (acc == "MS:1000514") { is_mz = true; is_int = false; }
                 else if (acc == "MS:1000515") { is_int = true; is_mz = false; }
@@ -435,12 +629,19 @@ inline void parse_one_spectrum(
                 else if (acc == "MS:1000521") is_64 = false;
                 else if (acc == "MS:1000574") is_zlib = true;
                 else if (acc == "MS:1000576") is_zlib = false;
+                else if (acc == "MS:1002312") numpress = NumpressMode::Linear;
+                else if (acc == "MS:1002313") numpress = NumpressMode::Pic;
+                else if (acc == "MS:1002314") numpress = NumpressMode::Slof;
+                else if (acc == "MS:1002746") { is_zlib = true; numpress = NumpressMode::Linear; }
+                else if (acc == "MS:1002747") { is_zlib = true; numpress = NumpressMode::Pic; }
+                else if (acc == "MS:1002748") { is_zlib = true; numpress = NumpressMode::Slof; }
             }
         } else if (tag.rfind("binaryDataArray", 0) == 0 && (tag.size() == 15 || tag[15] == ' ')) {
             in_binary_array = true;
             is_mz = is_int = false;
             is_64 = true;
             is_zlib = false;
+            numpress = NumpressMode::None;
         } else if (tag == "/binaryDataArray") {
             in_binary_array = false;
         } else if (tag.rfind("precursor", 0) == 0 && tag.size() > 9 && std::isspace(static_cast<unsigned char>(tag[9]))) {
@@ -465,7 +666,13 @@ inline void parse_one_spectrum(
             const uint8_t* ptr = raw_ptr->data();
             size_t nbytes = raw_ptr->size();
             auto& dst = is_mz ? tmp_mz : tmp_int;
-            if (is_64) {
+            if (numpress == NumpressMode::Linear) {
+                decode_numpress_linear(ptr, nbytes, dst);
+            } else if (numpress == NumpressMode::Pic) {
+                decode_numpress_pic(ptr, nbytes, dst);
+            } else if (numpress == NumpressMode::Slof) {
+                decode_numpress_slof(ptr, nbytes, dst);
+            } else if (is_64) {
                 if (nbytes % 8 != 0) throw std::runtime_error("Misaligned 64-bit float array in mzML");
                 size_t cnt = nbytes / 8;
                 dst.resize(cnt);
@@ -486,6 +693,9 @@ inline void parse_one_spectrum(
     if (out.precursor_mz == 0.0 && out.iso_target > 0.0) out.precursor_mz = out.iso_target;
     if (tmp_mz.size() != tmp_int.size()) {
         throw std::runtime_error("m/z and intensity array length mismatch in mzML spectrum");
+    }
+    if (out.is_profile && tmp_mz.size() >= 3) {
+        centroid_profile_spectrum(tmp_mz, tmp_int);
     }
     const size_t m = tmp_mz.size();
     constexpr double MAX_F32 = static_cast<double>(std::numeric_limits<float>::max());
@@ -546,6 +756,85 @@ inline SpectraRun read_mzml(const std::string& path, int n_threads = 0) {
     std::streamsize sz = ifs.tellg();
     if (sz <= 0) throw std::runtime_error("Empty mzML file: " + path);
     ifs.seekg(0, std::ios::beg);
+    unsigned char magic[2] = {0, 0};
+    const bool has_magic = (sz >= 2) && static_cast<bool>(ifs.read(reinterpret_cast<char*>(magic), 2));
+    ifs.seekg(0, std::ios::beg);
+    const bool is_gzip = has_magic && (magic[0] == 0x1Fu && magic[1] == 0x8Bu);
+
+    struct StrictGzipReader {
+        std::ifstream* in = nullptr;
+        z_stream zs{};
+        bool active = false;
+        bool finished = false;
+        bool in_member = false;
+        std::vector<unsigned char> in_buf;
+
+        void init(std::ifstream& stream, const std::string& pth) {
+            in = &stream;
+            in_buf.resize(1U << 20);
+            zs.zalloc = Z_NULL;
+            zs.zfree = Z_NULL;
+            zs.opaque = Z_NULL;
+            zs.avail_in = 0;
+            zs.next_in = Z_NULL;
+            if (inflateInit2(&zs, 16 + MAX_WBITS) != Z_OK) {
+                throw std::runtime_error("Failed to initialize zlib gzip decoder for: " + pth);
+            }
+            active = true;
+            in_member = true;
+        }
+        ~StrictGzipReader() {
+            if (active) inflateEnd(&zs);
+        }
+        size_t read_chunk(char* dst, size_t max_out, const std::string& pth) {
+            if (finished || max_out == 0) return 0;
+            size_t total_out = 0;
+            while (total_out < max_out && !finished) {
+                if (zs.avail_in == 0) {
+                    in->read(reinterpret_cast<char*>(in_buf.data()), static_cast<std::streamsize>(in_buf.size()));
+                    const std::streamsize got = in->gcount();
+                    if (got < 0 || (got == 0 && !in->eof())) {
+                        throw std::runtime_error("Failed to read gzipped mzML file: " + pth);
+                    }
+                    if (got == 0) {
+                        if (in_member) {
+                            throw std::runtime_error("Truncated gzipped mzML stream (incomplete member or missing CRC32/ISIZE trailer): " + pth);
+                        }
+                        finished = true;
+                        break;
+                    }
+                    zs.next_in = in_buf.data();
+                    zs.avail_in = static_cast<uInt>(got);
+                }
+                if (!in_member) {
+                    if (inflateReset(&zs) != Z_OK) {
+                        throw std::runtime_error("Failed to reset zlib gzip decoder for next member: " + pth);
+                    }
+                    in_member = true;
+                }
+                const size_t rem = max_out - total_out;
+                const uInt out_cap = static_cast<uInt>(std::min<size_t>(rem, 1U << 30));
+                zs.next_out = reinterpret_cast<Bytef*>(dst + total_out);
+                zs.avail_out = out_cap;
+                const int ret = inflate(&zs, Z_NO_FLUSH);
+                total_out += static_cast<size_t>(out_cap - zs.avail_out);
+                if (ret == Z_STREAM_END) {
+                    in_member = false;
+                } else if (ret == Z_OK) {
+                    continue;
+                } else if (ret == Z_BUF_ERROR && zs.avail_in == 0) {
+                    continue;
+                } else {
+                    throw std::runtime_error("Corrupt or truncated gzipped mzML stream (zlib error " + std::to_string(ret) + "): " + pth);
+                }
+            }
+            return total_out;
+        }
+    } gzr;
+    if (is_gzip) {
+        gzr.init(ifs, path);
+    }
+
     // Keep only one source window and a not-yet-closed spectrum. A
     // spectrum can span arbitrarily many windows. Scan only the new
     // bytes plus the possible crossing prefix of the token being sought.
@@ -560,7 +849,7 @@ inline SpectraRun read_mzml(const std::string& path, int n_threads = 0) {
     // take at least two float32 values each. This reserves capacity only:
     // zlib may yield more points and insert() then grows the columns.
     const auto uncompressed = (static_cast<uint64_t>(sz) / 4 * 3) / (2 * sizeof(float));
-    if (uncompressed <= run.mz.max_size() && uncompressed <= run.intensity.max_size()) {
+    if (!is_gzip && uncompressed <= run.mz.max_size() && uncompressed <= run.intensity.max_size()) {
         try {
             run.mz.reserve(static_cast<size_t>(uncompressed));
             run.intensity.reserve(static_cast<size_t>(uncompressed));
@@ -576,14 +865,26 @@ inline SpectraRun read_mzml(const std::string& path, int n_threads = 0) {
 #else
     (void)n_threads;
 #endif
-    while (sz > 0) {
+    while (is_gzip || sz > 0) {
         const size_t prefix = buf.size();
-        const size_t count = static_cast<size_t>(std::min<std::streamsize>(sz, read_size));
-        buf.resize(prefix + count);
-        if (!ifs.read(buf.data() + prefix, static_cast<std::streamsize>(count))) {
-            throw std::runtime_error("Failed to read mzML file: " + path);
+        size_t count = 0;
+        if (is_gzip) {
+            buf.resize(prefix + read_size);
+            const size_t got = gzr.read_chunk(buf.data() + prefix, read_size, path);
+            if (got == 0) {
+                buf.resize(prefix);
+                break;
+            }
+            count = got;
+            buf.resize(prefix + count);
+        } else {
+            count = static_cast<size_t>(std::min<std::streamsize>(sz, read_size));
+            buf.resize(prefix + count);
+            if (!ifs.read(buf.data() + prefix, static_cast<std::streamsize>(count))) {
+                throw std::runtime_error("Failed to read mzML file: " + path);
+            }
+            sz -= static_cast<std::streamsize>(count);
         }
-        sz -= static_cast<std::streamsize>(count);
         const std::string_view sv(buf);
         const size_t join = prefix - std::min(prefix, end.size() - 1);
         has_root = has_root || sv.find(root, join) != std::string_view::npos;
@@ -676,6 +977,9 @@ inline SpectraRun read_mzml(const std::string& path, int n_threads = 0) {
     std::string().swap(buf);
 
     run.n_spectra = n;
+    int64_t n_prof = 0;
+    for (int64_t i = 0; i < n; ++i) if (raw[static_cast<size_t>(i)].is_profile) ++n_prof;
+    run.n_profile_centroided = n_prof;
     run.scan_num.resize(static_cast<size_t>(n));
     run.ms_level.resize(static_cast<size_t>(n));
     run.rt_min.resize(static_cast<size_t>(n));

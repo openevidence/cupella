@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import os
 import tempfile
@@ -38,7 +39,10 @@ def read_fasta(path: str | Path) -> tuple[list[str], list[str]]:
     seqs: list[str] = []
     cur_name: str | None = None
     buf: list[str] = []
-    with p.open("r", encoding="utf-8", errors="replace") as f:
+    with p.open("rb") as fb:
+        is_gz = fb.read(2) == b"\x1f\x8b"
+    opener = (lambda: gzip.open(p, "rt", encoding="utf-8", errors="replace")) if (is_gz or p.name.lower().endswith(".gz")) else (lambda: p.open("r", encoding="utf-8", errors="replace"))
+    with opener() as f:
         for ln in f:
             ln = ln.strip()
             if not ln:
@@ -207,7 +211,12 @@ def load_tsv_library(
     p = Path(path)
     if not p.is_file():
         raise FileNotFoundError(f"Spectral library not found: {p}")
-    fast = ext.load_tsv_library_mmap(str(p), int(n_decoys_per_target), int(max_frags_per_prec), int(n_threads), int(decoy_seed) & 0xFFFFFFFFFFFFFFFF)
+    low_name = p.name.lower()
+    with p.open("rb") as fb:
+        magic4 = fb.read(4)
+    is_parquet = low_name.endswith(".parquet") or magic4 == b"PAR1"
+    is_gzip = low_name.endswith(".gz") or magic4[:2] == b"\x1f\x8b"
+    fast = None if (is_parquet or is_gzip) else ext.load_tsv_library_mmap(str(p), int(n_decoys_per_target), int(max_frags_per_prec), int(n_threads), int(decoy_seed) & 0xFFFFFFFFFFFFFFFF)
     if fast is not None:
         if fast.get("empty", False):
             return SpectralLibrary(0, n_decoys_per_target, np.array([]), np.array([], np.int32), np.array([]),
@@ -230,7 +239,17 @@ def load_tsv_library(
             stratum=_pair_mod_strata_from_mod_seq(fast["mod_seq"], fast["pair_id"], fast["decoy_rank"]),
             mobility=fast.get("mobility"),
         )
-    header_cols = pd.read_csv(p, sep="\t", nrows=0).columns.tolist()
+    pq_df: pd.DataFrame | None = None
+    if is_parquet:
+        try:
+            pq_df = pd.read_parquet(p)
+        except ImportError as exc:
+            raise ImportError(
+                f"Reading .parquet spectral library {p.name!r} requires `pyarrow` (`pip install pyarrow`)."
+            ) from exc
+        header_cols = pq_df.columns.tolist()
+    else:
+        header_cols = pd.read_csv(p, sep="\t", nrows=0, compression="gzip" if is_gzip else None).columns.tolist()
     col_map = {c.lower(): c for c in header_cols}
 
     def pick(*opts: str) -> str:
@@ -258,7 +277,15 @@ def load_tsv_library(
         if opt_c is not None:
             need_cols.append(opt_c)
 
-    cols, n_rows = _read_tsv_columns(p, need_cols)
+    if pq_df is not None:
+        cols = {c: pq_df[c].to_numpy() for c in need_cols}
+        n_rows = int(len(pq_df))
+    elif is_gzip:
+        gz_df = pd.read_csv(p, sep="\t", usecols=need_cols, compression="gzip")
+        cols = {c: gz_df[c].to_numpy() for c in need_cols}
+        n_rows = int(len(gz_df))
+    else:
+        cols, n_rows = _read_tsv_columns(p, need_cols)
     if n_rows == 0 or max_frags_per_prec <= 0:
         return SpectralLibrary(0, n_decoys_per_target, np.array([]), np.array([], np.int32), np.array([]),
                                np.array([], np.int32), np.array([], np.int32), [], [], [],

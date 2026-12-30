@@ -127,11 +127,39 @@ def form_signatures(pair: np.ndarray, kind: np.ndarray) -> np.ndarray:
     return (pair.astype(np.int64) << 16) | mod_signature(kind)
 
 
-def _format_mod_seq(seq: str, pos_row: np.ndarray, kind_row: np.ndarray, mod_masses: np.ndarray) -> str:
+def _format_mod_seq(
+    seq: str,
+    pos_row: np.ndarray,
+    kind_row: np.ndarray,
+    mod_masses: np.ndarray,
+    cvar_sites: dict[int, int] | None = None,
+) -> str:
     s = seq
-    for p, k in sorted(((int(x), int(c)) for x, c in zip(pos_row, kind_row) if c > 0 and x >= 0), reverse=True):
+    nterm_tags: list[str] = []
+    cterm_tags: list[str] = []
+    residue_mods: list[tuple[int, int]] = []
+    sites_map = cvar_sites or {}
+    for x, c in zip(pos_row, kind_row):
+        k = int(c)
+        p = int(x)
+        if k <= 0 or p < 0:
+            continue
+        base_k = k & 63
+        st = sites_map.get(base_k, 0)
+        dm = float(mod_masses[k])
+        if st == 1 and p == 0:
+            nterm_tags.append("(UniMod:1)" if abs(dm - 42.010565) < 1e-3 else f"({dm:+.6f})")
+        elif st == 2 and p == len(seq) - 1:
+            cterm_tags.append(f"({dm:+.6f})")
+        else:
+            residue_mods.append((p, k))
+    for p, k in sorted(residue_mods, reverse=True):
         tag = "(UniMod:35)" if k == 1 else "(UniMod:21)" if k in (2, 3) else f"({float(mod_masses[k]):+.6f})"
         s = s[:p + 1] + tag + s[p + 1:]
+    if nterm_tags:
+        s = "".join(nterm_tags) + s
+    if cterm_tags:
+        s = s + "".join(cterm_tags)
     return s
 
 
@@ -424,6 +452,7 @@ def other_windows(mz: np.ndarray, charge: np.ndarray, windows: np.ndarray, m: in
 def predicted_library(
     db: Any, m: int, groups: np.ndarray, charge_allowed: np.ndarray, models: Any, masses: Any, mod_masses: np.ndarray, retention: OofRtModel, precursor_range: tuple[float, float],
     fragment_range: tuple[float, float], n_threads: int, pairs: np.ndarray, phos_codes: Any = (2, 3), windows: np.ndarray | None = None, mobility: OofRtModel | None = None,
+    cvar_sites: dict[int, int] | None = None,
 ) -> SpectralLibrary:
     """The given groups of peptidoforms (`complete_groups`) as the run would show them. `charge_allowed[i, z]`: group i enters
     with charge z, if that precursor lies inside the isolation windows. `pairs`: number of every pair in the whole database.
@@ -533,7 +562,7 @@ def predicted_library(
     ranks = np.tile(np.concatenate(([0], np.tile(np.arange(1, m + 1), (size - 1) // m))).astype(np.int32), n)
     named = list(all_seq)
     for i in np.flatnonzero((kind[entry] > 0).any(axis=1)).tolist():
-        named[i] = _format_mod_seq(all_seq[i], pos[entry[i]], kind[entry[i]], mod_masses)
+        named[i] = _format_mod_seq(all_seq[i], pos[entry[i]], kind[entry[i]], mod_masses, cvar_sites)
     t_strat = peptidoform_strata(semi[target], kind[target])
     library = SpectralLibrary(
         n_prec=entry.size, n_decoys_per_target=m, precursor_mz=mz.ravel(), charge=all_charge, irt=times,

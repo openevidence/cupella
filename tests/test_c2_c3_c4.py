@@ -329,7 +329,7 @@ def test_c4_write_default_max_q_and_write_all_and_cli_all_rows(tmp_path: Path) -
     assert len(w_psms) == 4 and set(w_psms["is_target"].tolist()) == {True, False}
     assert (w_psms["precursor_q"] <= 0.05).all()
     assert len(w_peps) == 4 and (w_peps["peptide_q"] <= 0.05).all()
-    assert len(w_prots) == 4
+    assert len(w_prots) == 2 and bool(w_prots["is_target"].all()) and (w_prots["protein_q"] <= 0.05).all()
 
     out_all = tmp_path / "all"
     res.write(out_all, write_all=True)
@@ -337,6 +337,7 @@ def test_c4_write_default_max_q_and_write_all_and_cli_all_rows(tmp_path: Path) -
     assert res.diagnostics["n_psms_written"] == 6
     assert len(pd.read_csv(out_all / "psms.tsv", sep="\t")) == 6
     assert len(pd.read_csv(out_all / "peptides.tsv", sep="\t")) == 6
+    assert len(pd.read_csv(out_all / "proteins.tsv", sep="\t")) == 4
 
     fa = tmp_path / "tiny.fasta"
     fa.write_text(">P1\nALGYVDSQGK\n>P2\nVLSPADKTNVK\n", encoding="utf-8")

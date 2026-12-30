@@ -2,6 +2,20 @@
 
 All notable changes to CUPELLA are documented in this file.
 
+## [0.19.0] - 2026-12-29
+
+### Added
+- **First-class downstream export formats (`--export diann,msstats,mzid`) & DIA `precursor_matrix.tsv`:** Populate `CupellaResult.precursor_matrix` in DIA mode and write DIA-NN 2.0 (`report.tsv`, `report.parquet` when `pyarrow` is installed, `report.pg_matrix.tsv`, `report.pr_matrix.tsv`), 10-column `msstats.csv`, and HUPO-PSI `mzIdentML 1.2` (`results.mzid`).
+- **Uncapped multi-core scaling & C++20/OpenMP quantification (`src/cupella/_core/quant_core.hpp`):** Removed the hardcoded 16-thread ceiling (`threads > OMP_NUM_THREADS > sched_getaffinity/cpu_count`, logged in `diagnostics["threads"]`) and accelerated `maxlfq_rollup` / `maxlfq_rollup_matrix`, `delayed_normalize_runs`, and `interference_weighted_precursor_quant` / `_batch` in OpenMP C++20 (`2.551 s` total for 500-run × 10,000-protein / 100,000-precursor cohorts on 60 vCPUs with exact `0.0`-ULP `1t == 8t == 60t` determinism; `43.9x` faster normalization on `PXD020586.pbx`).
+- **HUPO-PSI MS-Numpress, native `.mzML.gz`, and automatic profile-spectrum centroiding:** Native C++20 decoders for all 6 MS-Numpress CV terms (`MS:1002312/2313/2314` & zlib+Numpress `MS:1002746/2747/2748`), streaming multi-member `.mzML.gz` reading (`0`-diff vs uncompressed `.mzML`), and `MS:1000128` 3-point parabolic centroiding with diagnostic warning.
+- **Library-free DIA N-terminal variable modifications (`--mod Acetyl@N-term`):** Enabled terminal custom variable modifications end-to-end in library-free DIA (verified on 15-min Human HeLa Astral DIA: `954` `(UniMod:1)` precursors at `0` entrapments, `97,277` total precursors).
+- **Thermo `.raw` & SCIEX `.wiff` ingestion bridge (`src/cupella/raw_io.py`) + compressed spectral libraries:** Transparent temporary conversion via installed `ThermoRawFileParser` or `msconvert` with actionable install errors when absent, plus native `.fasta.gz`, `.tsv.gz`, and `.parquet` spectral library loading.
+- **Per-donor `.pbx` pseudobulk differential abundance (`donor_col=` / `donors=` / CLI `--donor-col`):** Aggregates single-cell log2 protein intensities to per-donor `nanmean` profiles to prevent multi-donor pseudoreplication (`325` cell-level FPs -> `0` @ 1% FDR / `0` @ 5% FDR).
+
+### Changed
+- **Target-only default for `proteins.tsv`:** `CupellaResult.write()` now filters `proteins.tsv` to confident targets (`is_target == True`, `protein_q <= max(fdr, 0.05)`) by default, with explicit `--include-decoys` / `include_decoys=True` or `--all-rows` to retain all rows.
+- **Additional `.pbx` hardening:** Validated optional `latent` block leading dimension against `n_cells` (`PbxError`) and handled degenerate zero-variance + infinite-prior Welch-Satterthwaite degrees of freedom as `inf`.
+
 ## [0.18.0] - 2026-12-29
 
 ### Added

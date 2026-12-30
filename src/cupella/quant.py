@@ -21,99 +21,63 @@ def _log2sumexp(vals: np.ndarray) -> float:
         return m + float(np.log2(np.sum(np.power(2.0, vals - m))))
 
 
-def maxlfq_rollup(log2_mat: np.ndarray) -> np.ndarray:
-    """Exact MaxLFQ pairwise median log2-ratio least squares (Cox et al. MCP 2014).
+def _quant_threads(threads: int | None) -> int:
+    if threads is not None and int(threads) > 0:
+        return int(threads)
+    env_t = os.environ.get("OMP_NUM_THREADS", "").strip()
+    if env_t.isdigit() and int(env_t) > 0:
+        return int(env_t)
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except AttributeError:
+        return max(1, os.cpu_count() or 1)
+
+
+def maxlfq_rollup_matrix(
+    log2_mat: np.ndarray,
+    group_offsets: np.ndarray,
+    *,
+    threads: int | None = None,
+) -> np.ndarray:
+    """Batch OpenMP-parallel C++20 MaxLFQ rollup across proteins (exact 1t == Nt determinism).
 
     Parameters
     ----------
-    log2_mat : (n_features, n_runs) float64 array
-        Log2 precursor/peptide intensities; missing entries are NaN.
+    log2_mat : (n_total_features, n_runs) float64 array
+        Log2 precursor/peptide intensities grouped contiguously by protein.
+    group_offsets : (n_proteins + 1,) int64 array
+        Row offset boundaries for each protein group.
+    threads : optional CPU thread count (defaults to OMP_NUM_THREADS or available cores).
 
     Returns
     -------
-    prof : (n_runs,) float64 array
-        Estimated log2 protein abundance per run (NaN for runs with zero observed features).
-        Each connected component is pinned to preserve the median/total raw intensity scale.
+    prof : (n_proteins, n_runs) float64 array
+    """
+    from . import _cupella_ext as ext
+
+    M = np.require(log2_mat, dtype=np.float64, requirements=("C", "A"))
+    offs = np.require(group_offsets, dtype=np.int64, requirements=("C", "A"))
+    if M.ndim != 2 or offs.ndim != 1 or offs.size < 1:
+        raise ValueError("maxlfq_rollup_matrix expects 2D log2_mat and 1D group_offsets with len >= 1")
+    return ext.maxlfq_rollup_batch(M, offs, _quant_threads(threads))
+
+
+def maxlfq_rollup(log2_mat: np.ndarray, *, threads: int | None = None) -> np.ndarray:
+    """Exact MaxLFQ pairwise median log2-ratio least squares (Cox et al. MCP 2014).
+
+    Accelerated via C++20/OpenMP (``maxlfq_rollup_batch``): exact pairwise median Laplacian
+    for ``n_runs <= 64`` and O(n_feat * n_runs) bipartite L1 median-polish for large cohorts.
     """
     M = np.asarray(log2_mat, dtype=np.float64)
     if M.ndim != 2 or M.shape[1] == 0:
         return np.array([], dtype=np.float64)
     n_feat, n_runs = M.shape
-    prof = np.full(n_runs, np.nan, dtype=np.float64)
     if n_feat == 0:
-        return prof
-
-    obs = np.isfinite(M)
-    has_any = obs.any(axis=0)
-    if not has_any.any():
-        return prof
-
-    # Build weighted pairwise graph of median log2 ratios r_ij = median_f(M[f, i] - M[f, j])
-    adj: list[list[tuple[int, float, float]]] = [[] for _ in range(n_runs)]
-    for i in range(n_runs):
-        if not has_any[i]:
-            continue
-        for j in range(i + 1, n_runs):
-            if not has_any[j]:
-                continue
-            both = obs[:, i] & obs[:, j]
-            cnt = int(both.sum())
-            if cnt == 0:
-                continue
-            diffs = M[both, i] - M[both, j]
-            r_ij = float(np.median(diffs))
-            # Weight by sqrt(cnt) so abundant overlap dominates cleanly without ignoring singletons
-            w_ij = float(np.sqrt(cnt))
-            adj[i].append((j, r_ij, w_ij))
-            adj[j].append((i, -r_ij, w_ij))
-
-    # Solve per connected component: min sum w_ij (x_i - x_j - r_ij)^2 with sum(x) pinned
-    visited = np.zeros(n_runs, dtype=bool)
-    for start in range(n_runs):
-        if visited[start] or not has_any[start]:
-            continue
-        comp = []
-        q = deque([start])
-        visited[start] = True
-        while q:
-            u = q.popleft()
-            comp.append(u)
-            for v, _, _ in adj[u]:
-                if not visited[v]:
-                    visited[v] = True
-                    q.append(v)
-        comp.sort()
-        k = len(comp)
-        if k == 1:
-            u = comp[0]
-            prof[u] = _log2sumexp(M[obs[:, u], u])
-            continue
-        pos = {u: idx for idx, u in enumerate(comp)}
-        L = np.zeros((k + 1, k), dtype=np.float64)
-        rhs = np.zeros(k + 1, dtype=np.float64)
-        for u in comp:
-            iu = pos[u]
-            for v, r_uv, w_uv in adj[u]:
-                if v <= u:
-                    continue
-                iv = pos[v]
-                L[iu, iu] += w_uv
-                L[iv, iv] += w_uv
-                L[iu, iv] -= w_uv
-                L[iv, iu] -= w_uv
-                rhs[iu] += w_uv * r_uv
-                rhs[iv] -= w_uv * r_uv
-        # Pin mean(x) = 0 cleanly via extra soft/exact constraint row
-        L[k, :] = 1.0
-        rhs[k] = 0.0
-        x, _, _, _ = np.linalg.lstsq(L, rhs, rcond=None)
-        # Preserve total raw intensity sum across runs in the component in log2 space
-        comp_vals = np.concatenate([M[obs[:, u], u] for u in comp])
-        shift = _log2sumexp(comp_vals) - _log2sumexp(x)
-        for idx, u in enumerate(comp):
-            prof[u] = float(x[idx] + shift)
-    return prof
-
+        return np.full(n_runs, np.nan, dtype=np.float64)
+    from . import _cupella_ext as ext
+    M_c = np.require(M, dtype=np.float64, requirements=("C", "A"))
+    offs = np.array([0, n_feat], dtype=np.int64)
+    return ext.maxlfq_rollup_batch(M_c, offs, _quant_threads(threads))[0]
 
 def _weighted_median_1d(vals: np.ndarray, weights: np.ndarray) -> float:
     """Exact deterministic weighted median matching C++20 wmedian_buf."""
@@ -150,8 +114,32 @@ def _solve_pinned_laplacian(lap: np.ndarray, rhs: np.ndarray) -> np.ndarray:
     return x
 
 
+def interference_weighted_precursor_quant_batch(
+    frag_areas_batch: np.ndarray,
+    *,
+    threads: int | None = None,
+) -> np.ndarray:
+    """OpenMP-parallel C++20 interference-weighted precursor quantification across a batch of precursors.
+
+    Uses exact two-stage pairwise Laplacian for ``n_runs <= 64`` and O(n_runs * n_frags)
+    two-stage weighted-median + asymmetric Cauchy IRLS for large cohorts (``n_runs > 64``),
+    guaranteeing exact 1t == Nt thread determinism.
+    """
+    from . import _cupella_ext as ext
+
+    F3 = np.require(frag_areas_batch, dtype=np.float64, requirements=("C", "A"))
+    if F3.ndim != 3:
+        raise ValueError(f"Expected 3D (n_precursors, n_runs, n_frags) array, got shape {F3.shape}")
+    nt = _quant_threads(threads)
+    if F3.shape[1] <= _LARGE_N_PAIRWISE_LIMIT:
+        return ext.interference_weighted_precursor_quant_batch(F3, nt)
+    return ext.interference_weighted_precursor_quant_large_n_batch(F3, nt)
+
+
 def interference_weighted_precursor_quant(
     frag_areas: np.ndarray,
+    *,
+    threads: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Cross-run interference-robust precursor abundance from fragment-ion area matrix.
 
@@ -173,7 +161,7 @@ def interference_weighted_precursor_quant(
     Returns
     -------
     prec_int : (n_runs,) float64 precursor intensity (NaN where absent)
-    interf_score : (n_runs,) float64 median excess residual (0 = clean)
+    interf_score : (n_runs,) float64 median excess residual (0 = clean; zero-initialized on the large-N ``n_runs > 64`` fast path)
     """
     F = np.asarray(frag_areas, dtype=np.float64)
     n_runs, n_frags = F.shape
@@ -181,6 +169,11 @@ def interference_weighted_precursor_quant(
     interf = np.zeros(n_runs, dtype=np.float64)
     if n_runs == 0 or n_frags == 0:
         return prec_int, interf
+    if n_runs > _LARGE_N_PAIRWISE_LIMIT:
+        from . import _cupella_ext as ext
+        F3 = np.require(F[None, :, :], dtype=np.float64, requirements=("C", "A"))
+        p_out = ext.interference_weighted_precursor_quant_large_n_batch(F3, _quant_threads(threads))[0]
+        return p_out, interf
 
     obs = np.isfinite(F) & (F > 0.0)
     if n_runs == 1:
@@ -541,56 +534,15 @@ def _coerce_log2_dataframe(
 def _delayed_normalize_large_n(
     prot_log2: pd.DataFrame,
     M: np.ndarray,
+    *,
+    threads: int | None = None,
 ) -> tuple[pd.DataFrame, dict[str, float]]:
-    """O(N * P) column-permutation-invariant normalization for large cohorts (> _LARGE_N_PAIRWISE_LIMIT).
+    """O(N * P) OpenMP-parallel C++20 monotone L1 median-polish + final shortest-half pass for large cohorts (> 64)."""
+    from . import _cupella_ext as ext
 
-    Runs monotone-convergent L1 median-polish (alternating exact row-wise and column-wise
-    ``nanmedian`` updates on proteins observed in >= 2 columns until ``max_delta <= 1e-6``)
-    followed by a single final Rousseeuw-Leroy 50%-breakdown shortest-half mode pass against
-    the converged protein reference so asymmetric one-sided DE stays unshifted without limit cycles.
-    """
-    n_runs = M.shape[1]
-    obs = np.isfinite(M)
-    row_counts = obs.sum(axis=1)
-    shared = row_counts >= 2
-    shifts = np.zeros(n_runs, dtype=np.float64)
-    if not shared.any():
-        return prot_log2.copy(), {c: 0.0 for c in prot_log2.columns}
-
-    M_sh = M[shared]
-    obs_sh = obs[shared]
-    ref = np.zeros(M_sh.shape[0], dtype=np.float64)
-    for _ in range(200):
-        adj = M_sh - shifts[None, :]
-        ref = np.nanmedian(adj, axis=1)
-        resid = M_sh - ref[:, None]
-        with np.errstate(all="ignore"):
-            col_med = np.nanmedian(resid, axis=0)
-        new_shifts = np.where(np.isfinite(col_med), col_med, 0.0)
-        xs = np.sort(new_shifts)
-        med_s = 0.5 * float(xs[(n_runs - 1) // 2] + xs[n_runs // 2])
-        new_shifts -= med_s
-        max_delta = float(np.max(np.abs(new_shifts - shifts)))
-        shifts = new_shifts
-        if max_delta <= 1e-6:
-            break
-
-    # Final single Rousseeuw-Leroy shortest-half mode refinement against the converged reference
-    ref = np.nanmedian(M_sh - shifts[None, :], axis=1)
-    ref_fin = np.isfinite(ref)
-    final_shifts = np.zeros(n_runs, dtype=np.float64)
-    for j in range(n_runs):
-        valid = obs_sh[:, j] & ref_fin
-        if valid.any():
-            with np.errstate(over="ignore", invalid="ignore"):
-                diff = M_sh[valid, j] - ref[valid]
-            m_j = _shortest_interval_mode_1d(diff)
-            if math.isfinite(m_j):
-                final_shifts[j] = m_j
-    xs = np.sort(final_shifts)
-    final_shifts -= 0.5 * float(xs[(n_runs - 1) // 2] + xs[n_runs // 2])
-
-    out = pd.DataFrame(M - final_shifts[None, :], index=prot_log2.index, columns=prot_log2.columns)
+    M_c = np.require(M, dtype=np.float64, requirements=("C", "A"))
+    final_shifts = ext.delayed_normalize_large_n_cpp(M_c, _quant_threads(threads))
+    out = pd.DataFrame(M_c - final_shifts[None, :], index=prot_log2.index, columns=prot_log2.columns)
     return out, {c: float(s) for c, s in zip(prot_log2.columns, final_shifts.tolist())}
 
 
@@ -598,6 +550,7 @@ def delayed_normalize_runs(
     prot_log2: pd.DataFrame | np.ndarray | str | os.PathLike[str] | PbxReader | Any,
     *,
     require_proteomics: bool = True,
+    threads: int | None = None,
 ) -> tuple[pd.DataFrame, dict[str, float]]:
     """Pairwise shortest-interval-mode cross-run normalization with empirical-Bayes Fisher weights & Huber IRLS.
 
@@ -612,7 +565,7 @@ def delayed_normalize_runs(
         return prot_df.copy(), {c: 0.0 for c in prot_df.columns}
     M = prot_df.to_numpy(dtype=np.float64)
     if M.shape[1] > _LARGE_N_PAIRWISE_LIMIT:
-        return _delayed_normalize_large_n(prot_df, M)
+        return _delayed_normalize_large_n(prot_df, M, threads=threads)
     prot_log2 = prot_df
     n_runs = M.shape[1]
     obs = np.isfinite(M)
@@ -955,6 +908,8 @@ def pbx_differential_abundance(
     normalize: bool = True,
     runs: Sequence[Any] | np.ndarray | pd.Series | None = None,
     within_run: bool = False,
+    donor_col: str | None = None,
+    donors: Sequence[Any] | np.ndarray | pd.Series | None = None,
     require_proteomics: bool = True,
 ) -> pd.DataFrame:
     """Empirical-Bayes moderated two-group differential abundance on ``.pbx`` or log2 ``DataFrame``.
@@ -1035,6 +990,56 @@ def pbx_differential_abundance(
             raise ValueError(
                 "within_run=True requires run labels via `runs=` or a .pbx file containing `cell/run`"
             )
+
+    # Optional per-donor pseudobulk aggregation (prevents cell-level pseudoreplication in multi-donor SCP cohorts)
+    if donor_col is not None or donors is not None:
+        if donors is not None:
+            donor_arr = np.asarray(list(donors), dtype=object)
+            if donor_arr.shape[0] != n_samples:
+                raise ValueError(f"donors length ({donor_arr.shape[0]}) != number of samples ({n_samples})")
+        else:
+            if pbx is None or donor_col not in pbx.obs.columns:
+                avail = sorted(str(c) for c in pbx.obs.columns) if pbx is not None else []
+                raise ValueError(f"donor_col {donor_col!r} not found in .pbx obs (available: {avail})")
+            donor_arr = pbx.obs[donor_col].to_numpy(dtype=object)
+        donor_to_idx: dict[str, list[int]] = {}
+        donor_to_grp: dict[str, str] = {}
+        donor_to_run: dict[str, str] = {}
+        for ci in np.flatnonzero(mask_a | mask_b).tolist():
+            dv = donor_arr[ci]
+            if dv is None or (isinstance(dv, float) and math.isnan(dv)) or pd.isna(dv):
+                continue
+            ds = str(dv)
+            gs = str(lbl_str[ci])
+            if ds in donor_to_grp and donor_to_grp[ds] != gs:
+                raise ValueError(
+                    f"Donor {ds!r} spans multiple conditions ({donor_to_grp[ds]!r} vs {gs!r}); "
+                    "donor_col requires donors nested within a single condition."
+                )
+            donor_to_grp[ds] = gs
+            donor_to_idx.setdefault(ds, []).append(ci)
+            if run_vals is not None:
+                rs = str(run_vals[ci])
+                if ds in donor_to_run and donor_to_run[ds] != rs:
+                    raise ValueError(
+                        f"Donor {ds!r} spans multiple runs ({donor_to_run[ds]!r} vs {rs!r}) under within_run=True; "
+                        "pass within_run=False for cross-run donor pseudobulk."
+                    )
+                donor_to_run[ds] = rs
+        uniq_donors = sorted(donor_to_idx.keys())
+        pb_M = np.full((n_proteins, len(uniq_donors)), np.nan, dtype=np.float64)
+        for j, ds in enumerate(uniq_donors):
+            sub_m = M[:, donor_to_idx[ds]]
+            fin_j = np.isfinite(sub_m)
+            cnt_j = fin_j.sum(axis=1)
+            sum_j = np.where(fin_j, sub_m, 0.0).sum(axis=1)
+            np.divide(sum_j, cnt_j, out=pb_M[:, j], where=cnt_j > 0)
+        M = pb_M
+        pb_grps = np.asarray([donor_to_grp[ds] for ds in uniq_donors], dtype=object)
+        mask_a = pb_grps == ga
+        mask_b = pb_grps == gb
+        if run_vals is not None:
+            run_vals = np.asarray([donor_to_run[ds] for ds in uniq_donors], dtype=object)
 
     if within_run:
         assert run_vals is not None
@@ -1191,6 +1196,7 @@ def pbx_differential_abundance(
             denom_w = term_a + term_b
             df_eff = np.full(n_proteins, np.nan, dtype=np.float64)
             np.divide(se2 ** 2, denom_w, out=df_eff, where=tested & (denom_w > 0.0))
+            df_eff[tested & (denom_w == 0.0) & np.isfinite(se2) & (se2 > 0.0)] = math.inf
 
         se = np.where(tested & np.isfinite(se2) & (se2 > 0.0), np.sqrt(se2), np.nan)
         ok_t = tested & np.isfinite(se) & (se > 0.0)

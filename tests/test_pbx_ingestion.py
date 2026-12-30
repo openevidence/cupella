@@ -1164,7 +1164,7 @@ def test_pbx_hostile_fuzzer_20_cases_clean_errors_and_zero_fd_leaks(tmp_path: Pa
     p21 = _make_raw_pbx_with_custom_dir(
         tmp_path / "held_back.pbx",
         {
-            "meta": {"modality": "proteomics", "flow": {"k": 1}, "tools": {"rheon": {"v": 1}, "cupella": {"v": "0.18.0"}}},
+            "meta": {"modality": "proteomics", "flow": {"k": 1}, "tools": {"rheon": {"v": 1}, "cupella": {"v": "0.19.0"}}},
             "blocks": [{"name": nm, "offset": 0, "size": 0, "raw": 0, "codec": 0, "crc": 0, "arrays": []} for nm in held_names],
         },
     )
@@ -1685,3 +1685,111 @@ assert rc == 2, f"expected rc=2, got {{rc}}"
             assert cli_main(["pbx", "qc", str(p_backed)]) == 2
         finally:
             np.full = orig_full
+
+
+def test_pbx_latent_shape_validation_and_degenerate_welch_eb_df(tmp_path: Path) -> None:
+    """Validate top-level latent shape[0] == n_cells (-> PbxError) and zero-var Arm A + d0_b=inf Arm B (-> finite p_value)."""
+    import struct as _st
+    from cupella.quant import pbx_differential_abundance
+
+    # 1. Hostile latent block with wrong leading dimension (2 rows for 4 cells) -> PbxError (never IndexError on cell_mask!)
+    raw_lat = np.zeros((2, 3), dtype=np.float32).tobytes()
+    raw_c = b"\x00" * 16  # 4 cells * 4-byte uint32 count=0
+    raw_vals = np.array([10.0], dtype=np.float32).tobytes()
+    p_bad_lat = _make_raw_pbx_with_custom_dir(
+        tmp_path / "bad_latent.pbx",
+        {
+            "meta": {"schema_version": 1, "modality": "proteomics", "n_genes": 2, "n_cells": 4, "data_kind": "proteomics_intensity"},
+            "blocks": [
+                {
+                    "name": "latent",
+                    "offset": 0,
+                    "size": len(raw_lat),
+                    "raw": len(raw_lat),
+                    "crc": zlib.crc32(raw_lat) & 0xFFFFFFFF,
+                    "codec": 0,
+                    "arrays": [{"name": "latent", "at": 0, "bytes": len(raw_lat), "dtype": "f32", "shape": [2, 3]}],
+                },
+            ],
+            "counts": {
+                "dictionary": base64.b64encode(raw_vals).decode("ascii"),
+                "n_genes": 2,
+                "n_cells": 4,
+                "total_nnz": 0,
+                "cells": {
+                    "start": [0, 4],
+                    "offset": [len(raw_lat)],
+                    "size": [len(raw_c)],
+                    "raw": [len(raw_c)],
+                    "crc": [zlib.crc32(raw_c) & 0xFFFFFFFF],
+                    "values": [0],
+                    "index_width": 4,
+                    "codec": 0,
+                },
+            },
+        },
+        payload=raw_lat + raw_c,
+        n_cells=4,
+        n_genes=2,
+    )
+    with pytest.raises(PbxError, match="leading dimension"):
+        read_pbx(p_bad_lat)
+
+    # 2. Degenerate zero-variance Arm A + constant-variance (d0_b=inf) Arm B -> finite normal p-value (not NaN!)
+    rng = np.random.default_rng(77)
+    n_p = 40
+    arm_a = np.full((n_p, 4), 20.0, dtype=np.float64)
+    arm_a[0, :] = 25.0  # true shift with zero variance in Arm A!
+    arm_b = 20.0 + rng.normal(0.0, 0.5, size=(n_p, 12))
+    df = pd.DataFrame(
+        np.hstack([arm_a, arm_b]),
+        index=[f"P{i}" for i in range(n_p)],
+        columns=[f"A{i}" for i in range(4)] + [f"B{i}" for i in range(12)],
+    )
+    groups = ["A"] * 4 + ["B"] * 12
+    da = pbx_differential_abundance(df, groups=groups, group_a="A", group_b="B", normalize=False, within_run=False)
+    assert np.isfinite(da.loc["P0", "p_value"]) and float(da.loc["P0", "p_value"]) < 1e-6
+
+
+def test_pbx_donor_col_pseudobulk_eliminates_pseudoreplication_and_validates() -> None:
+    """Multi-donor null (4 donors/group x 30 cells/donor with donor random effects): donor_col collapses cell-level FPs to ~0."""
+    from cupella.quant import pbx_differential_abundance
+
+    rng = np.random.default_rng(20261229)
+    n_prot = 500
+    n_donors_per_grp = 4
+    cells_per_donor = 30
+    cols, grps, donors = [], [], []
+    blocks = []
+    for g_name in ("A", "B"):
+        for d_i in range(n_donors_per_grp):
+            did = f"{g_name}_D{d_i}"
+            donor_eff = rng.normal(0.0, 1.0, size=(n_prot, 1))
+            cell_mat = 20.0 + donor_eff + rng.normal(0.0, 0.5, size=(n_prot, cells_per_donor))
+            cell_mat[rng.random(cell_mat.shape) < 0.2] = np.nan
+            blocks.append(cell_mat)
+            for c_i in range(cells_per_donor):
+                cols.append(f"{did}_C{c_i}")
+                grps.append(g_name)
+                donors.append(did)
+    df = pd.DataFrame(np.hstack(blocks), index=[f"P{i}" for i in range(n_prot)], columns=cols)
+
+    # Cell-level test suffers severe pseudoreplication (>50 FPs @ 5% FDR)
+    da_cell = pbx_differential_abundance(df, groups=grps, group_a="A", group_b="B", normalize=False, within_run=False)
+    fp_cell = int((da_cell["q_value"] <= 0.05).sum())
+    assert fp_cell > 50, f"Expected pseudoreplication FPs at cell level, got {fp_cell}"
+
+    # Per-donor pseudobulk via donors= collapses FPs to ~0 and preserves exact 0.0 role-swap antisymmetry!
+    da_don_ab = pbx_differential_abundance(df, groups=grps, group_a="A", group_b="B", normalize=False, within_run=False, donors=donors)
+    da_don_ba = pbx_differential_abundance(df, groups=grps, group_a="B", group_b="A", normalize=False, within_run=False, donors=donors)
+    assert int((da_don_ab["q_value"] <= 0.01).sum()) == 0
+    assert int((da_don_ab["q_value"] <= 0.05).sum()) <= 2
+    assert float(np.nanmax(np.abs(da_don_ab["log2_fc"] + da_don_ba.loc[da_don_ab.index, "log2_fc"]))) == 0.0
+
+    # Cross-condition donor conflict & missing donor_col must raise explicit ValueError!
+    bad_donors = list(donors)
+    bad_donors[0] = "B_D0"
+    with pytest.raises(ValueError, match="multiple conditions"):
+        pbx_differential_abundance(df, groups=grps, group_a="A", group_b="B", normalize=False, within_run=False, donors=bad_donors)
+    with pytest.raises(ValueError, match="not found"):
+        pbx_differential_abundance(df, groups=grps, group_a="A", group_b="B", normalize=False, within_run=False, donor_col="nonexistent")

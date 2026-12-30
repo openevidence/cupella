@@ -1,6 +1,7 @@
 """Unified zero-tuning proteomics engine (DDA, DIA, PTM localization, MaxLFQ quant)."""
 
 from __future__ import annotations
+import contextlib
 import gc
 import math
 import re
@@ -11,6 +12,7 @@ import os
 import shutil
 import tempfile
 import time
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
@@ -80,6 +82,8 @@ from .ptm import (
     place_phosphates,
     sulfate_share,
 )
+from .export import export_diann, export_msstats, export_mzidentml, parse_export_formats
+from .raw_io import convert_vendor_to_mzml, is_vendor_raw_file
 from .quant import (
     build_anndata,
     delayed_normalize_runs,
@@ -109,6 +113,7 @@ class CupellaResult:
     own_library: SpectralLibrary | None = field(default=None, repr=False)
     protein_errors: pd.DataFrame | None = None      # standard errors of `protein_matrix` (isobaric labels)
     precursors: pd.DataFrame | None = None          # of data-dependent runs: every precursor in every run in which it was identified or, known from others, found
+    precursor_matrix: pd.DataFrame | None = None    # log2 normalized precursor matrix (Precursor.Id x run_id) for DIA runs
 
     def export_own_library(self, tsv_path: str | Path) -> Path:
         """Export the self-trained library-free DIA SpectralLibrary to a reusable TSV file."""
@@ -133,13 +138,17 @@ class CupellaResult:
         *,
         max_q: float | None = None,
         write_all: bool = False,
+        include_decoys: bool = False,
+        export: str | Sequence[str] | None = None,
     ) -> None:
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
+        exports = parse_export_formats(export)
         if write_all or (max_q is not None and float(max_q) >= 1.0):
             eff_max_q = 1.0
             psms_out = self.psms
             peps_out = self.peptides
+            prots_out = self.proteins
         else:
             fdr_tgt = float(self.diagnostics.get("fdr_target", 0.01))
             eff_max_q = float(max_q) if max_q is not None else max(fdr_tgt, 0.05)
@@ -158,17 +167,30 @@ class CupellaResult:
                 peps_out = self.peptides[pqv <= eff_max_q]
             else:
                 peps_out = self.peptides
+            prots_out = self.proteins
+            if not prots_out.empty:
+                keep_p = np.ones(len(prots_out), dtype=bool)
+                if not include_decoys and "is_target" in prots_out.columns:
+                    keep_p &= prots_out["is_target"].to_numpy(dtype=bool)
+                if "protein_q" in prots_out.columns:
+                    keep_p &= (pd.to_numeric(prots_out["protein_q"], errors="coerce").to_numpy(dtype=np.float64) <= eff_max_q)
+                prots_out = prots_out[keep_p]
+
         self.diagnostics["output_max_q"] = float(eff_max_q)
+        self.diagnostics["include_decoys"] = bool(include_decoys or write_all)
         self.diagnostics["n_psms_total"] = int(len(self.psms))
         self.diagnostics["n_psms_written"] = int(len(psms_out))
         self.diagnostics["n_peptides_total"] = int(len(self.peptides))
         self.diagnostics["n_peptides_written"] = int(len(peps_out))
+        self.diagnostics["n_proteins_total"] = int(len(self.proteins))
+        self.diagnostics["n_proteins_written"] = int(len(prots_out))
         for name, df in (
             ("psms.tsv", psms_out),
             ("peptides.tsv", peps_out),
-            ("proteins.tsv", self.proteins),
+            ("proteins.tsv", prots_out),
             ("ptm_sites.tsv", self.ptm_sites),
             ("protein_matrix.tsv", self.protein_matrix.reset_index()),
+            *([] if self.precursor_matrix is None else [("precursor_matrix.tsv", self.precursor_matrix.reset_index())]),
             *([] if self.protein_errors is None else [("protein_errors.tsv", self.protein_errors.reset_index())]),
             *([] if self.precursors is None else [("precursors.tsv", self.precursors)]),
             ("run_metadata.tsv", self.run_metadata.reset_index()),
@@ -176,6 +198,12 @@ class CupellaResult:
             _atomic_write_tsv(out / name, df)
         if write_h5ad:
             _atomic_write_h5ad(out / "protein_matrix.h5ad", self.to_anndata())
+        if "diann" in exports:
+            export_diann(self, out)
+        if "msstats" in exports:
+            export_msstats(self, out)
+        if "mzid" in exports:
+            export_mzidentml(self, out)
 
 
 def _atomic_write_h5ad(path: Path, adata: Any) -> None:
@@ -271,11 +299,20 @@ def _load_run(path: Path, n_threads: int) -> Any:
     if not path.is_file():
         raise FileNotFoundError(f"Spectra file not found: {path}")
     low = path.name.lower()
-    if low.endswith(".mzml"):
-        return ext.read_mzml(str(path), n_threads)
+    if low.endswith(".mzml") or low.endswith(".mzml.gz"):
+        run = ext.read_mzml(str(path), n_threads)
+        n_prof = int(run.metadata().get("n_profile_centroided", 0))
+        if n_prof > 0:
+            warnings.warn(
+                f"Detected and centroided {n_prof} profile spectra (MS:1000128) in {path.name}; "
+                "for best fidelity, convert vendor files with vendor peak picking enabled.",
+                UserWarning,
+                stacklevel=2,
+            )
+        return run
     if low.endswith(".mgf"):
         return ext.read_mgf(str(path))
-    raise ValueError(f"Unsupported spectra format (expected .mzML, .mgf or a timsTOF .d folder): {path.name}")
+    raise ValueError(f"Unsupported spectra format (expected .mzML, .mzML.gz, .mgf, .raw, .wiff, or timsTOF .d): {path.name}")
 
 
 def _run_content_fingerprint(run: Any, meta: dict[str, Any]) -> tuple[tuple[Any, ...], int]:
@@ -1495,8 +1532,9 @@ def _search_dda_pipeline(
     _ph_codes = _phospho_mod_codes(cvar)
     localize = phos or len(set(_ph_codes.tolist())) > 2
 
+    assigned_run_ids = _assign_run_ids(paths)
     for r_i, p in enumerate(paths):
-        run_id = p.stem
+        run_id = assigned_run_ids[r_i]
         tr0 = time.perf_counter()
         run = at_hand.pop() if r_i == 0 and at_hand else _load_run(p, n_threads)
         meta = run.metadata()
@@ -1533,6 +1571,7 @@ def _search_dda_pipeline(
             "ms2_ppm_mad": float(cal.frag_sigma_ppm if cal.is_high_res_ms2 else cal.frag_sigma_da * 1000.0),
             "is_high_res_ms2": bool(cal.is_high_res_ms2),
             "n_linked_ms3_scans": int(np.sum(np.asarray(meta["parent_spec_idx"]) >= 0)),
+            "profile_spectra_centroided": int(meta.get("n_profile_centroided", 0)),
         }
 
         if len(p2["spec_idx"]) == 0:
@@ -1734,7 +1773,7 @@ def _search_dda_pipeline(
         "nan_count": nan_cnt,
         "inf_count": int(np.isinf(psms["score"].to_numpy()).sum() + np.isinf(psms["spectrum_q"].to_numpy()).sum()),
         "cap_hit": not bool(res_diag.get("converged", True)),
-        "fdr_target": float(fdr),
+        "fdr_target": float(fdr), "profile_spectra_centroided": int(sum(int(r.get("profile_spectra_centroided", 0)) for r in run_meta_rows)),
         "flr_target": float(flr),
     }
     if tmt_kit is not None:
@@ -3121,9 +3160,19 @@ def _library_of_runs(
     unique, inverse = np.unique(found["sequence"].to_numpy(dtype=object).astype(str), return_inverse=True)
     kinds = found[["mod_type0", "mod_type1"]].to_numpy()
     span = searches[_reference(searches)].span
+    _ex_codes_lr = [k for k in range(4, min(64, len(mod_mass))) if float(mod_mass[k]) != 0.0 and k not in ph_codes]
+    _pos_lr = found[["mod_pos0", "mod_pos1"]].to_numpy(dtype=np.int64)
+    _mk_lr = mod_kind(kinds)
+    _ex_cols_lr: list[np.ndarray] = []
+    for _kc in _ex_codes_lr:
+        _ex_cols_lr.append(((_mk_lr == _kc) & (_pos_lr == 0)).sum(axis=1).astype(np.float64))
+        _ex_cols_lr.append(((_mk_lr == _kc) & (_pos_lr > 0)).sum(axis=1).astype(np.float64))
+    extra_mods_lr = np.column_stack(_ex_cols_lr) if _ex_cols_lr else None
+    cvar_sites = {4 + idx_c: int(st_c) for idx_c, (st_c, _, _) in enumerate(cvar)}
     _, retention = fit_rt_model(
         unique.tolist(), inverse, minute, np.asarray(ext.analytical_irts(unique.tolist()))[inverse], (kinds == 1).sum(axis=1).astype(np.int32), np.isin(kinds, ph_codes).sum(axis=1).astype(np.int32),
         found["charge"].to_numpy(dtype=np.int32), assign_group_folds(gid), [np.isfinite(minute)] * 3, *span, n_threads,
+        extra_mods=extra_mods_lr,
     )
     mobility = None
     seen_at = _common_mobilities(searches, found["key"].to_numpy())
@@ -3132,6 +3181,7 @@ def _library_of_runs(
         _, mobility = fit_rt_model(
             unique.tolist(), inverse, 1e3 * seen_at, mobility_index(found["calc_mass"].to_numpy(dtype=np.float64), z), (kinds == 1).sum(axis=1).astype(np.int32), np.isin(kinds, ph_codes).sum(axis=1).astype(np.int32),
             z, assign_group_folds(gid), [np.isfinite(seen_at)] * 3, 1e3 * float(np.nanmin(seen_at)), 1e3 * float(np.nanmax(seen_at)), n_threads,
+            extra_mods=extra_mods_lr,
         )
         mobility = mobility if mobility.valid else None
     # Every peptide without missed cleavage that a specific protease makes enters at charges 2 and 3, unmodified and with one methionine
@@ -3177,7 +3227,7 @@ def _library_of_runs(
             for rows, size in ((in_other_form, groups.shape[1]), (~in_other_form, m + 1)):
                 for test, where in ((False, None), (True, windows)):
                     lib_chunks.append(predicted_library(
-                        part, m, groups[rows, :size], (allowed & (at_other == test))[rows], models, masses, mod_mass, retention, window, frag_win, n_threads, pairs, ph_codes, where, mobility,
+                        part, m, groups[rows, :size], (allowed & (at_other == test))[rows], models, masses, mod_mass, retention, window, frag_win, n_threads, pairs, ph_codes, where, mobility, cvar_sites,
                     ))
             n_groups += int(groups.shape[0])
         del part
@@ -3312,8 +3362,9 @@ def _search_dia_pipeline(
         empty_i32 = np.empty(0, dtype=np.int32)
         empty_f32 = np.empty(0, dtype=np.float32)
 
+        assigned_run_ids = _assign_run_ids(paths)
         for r_i, p in enumerate(paths):
-            run_id = p.stem
+            run_id = assigned_run_ids[r_i]
             tr0 = time.perf_counter()
             run = at_hand.pop() if r_i == 0 and at_hand else _load_run(p, n_threads)
             meta = run.metadata()
@@ -3849,6 +3900,7 @@ def _search_dia_pipeline(
                 "ms1_ppm_mad": float(ms1_sig),
                 "ms2_ppm_mad": float(ms2_sig),
                 "rt_fwhm_scans": float(sigma_sc * 2.35482),
+                "profile_spectra_centroided": int(meta.get("n_profile_centroided", 0)),
             }
             raw_ptm_r: list[dict[str, Any]] = []
             if pair_phos_info and win_part_r is not None:
@@ -4317,13 +4369,16 @@ def _search_dia_pipeline(
             "nan_count": int(sum(np.isnan(v).sum() for v in (precs["score"], all_told, q_x))),
             "inf_count": int(sum(np.isinf(v).sum() for v in (precs["score"], all_told, q_x))),
             "cap_hit": not bool(res_diag.get("converged", True)),
-            "fdr_target": float(fdr),
+            "fdr_target": float(fdr), "profile_spectra_centroided": int(sum(int(r.get("profile_spectra_centroided", 0)) for r in run_meta_rows)),
             "flr_target": float(flr),
         }
+        prec_mat = _build_dia_precursor_matrix(precs, run_ids, fdr, norm_shifts)
+        diag["run_norm_shifts"] = {str(k): float(v) for k, v in norm_shifts.items()}
+        diag["threads"] = int(n_threads)
         return CupellaResult(
             mode="dia", psms=precs, peptides=peptides, proteins=proteins,
             ptm_sites=ptm_df_d, protein_matrix=prot_mat, precursor_counts=cnt_mat,
-            run_metadata=run_obs, diagnostics=diag,
+            run_metadata=run_obs, diagnostics=diag, precursor_matrix=prec_mat,
         )
 
     finally:
@@ -4380,8 +4435,50 @@ def _quantify_dia_proteins(
     df_mat.index.name = "protein_group"
     df_cnt = pd.DataFrame(cnt_arr, index=pg_names, columns=run_ids)
     df_cnt.index.name = "protein_group"
-    df_norm, shifts = delayed_normalize_runs(df_mat)
+    df_norm, shifts = delayed_normalize_runs(df_mat, threads=n_threads)
     return df_norm, df_cnt, shifts
+
+
+def _build_dia_precursor_matrix(
+    precs: pd.DataFrame,
+    run_ids: list[str],
+    fdr: float,
+    shifts: dict[str, float],
+) -> pd.DataFrame:
+    """Build normalized log2 DIA precursor matrix (Precursor.Id x run_id, missing = NaN)."""
+    idx_empty = pd.Index([], name="precursor_id")
+    if precs is None or precs.empty or not run_ids:
+        return pd.DataFrame(index=idx_empty, columns=run_ids, dtype=np.float64)
+    conf_m = (
+        precs["is_target"].to_numpy(dtype=bool)
+        & (precs["precursor_q"].to_numpy(dtype=np.float64) <= fdr)
+    )
+    if "run_precursor_q" in precs.columns:
+        conf_m &= precs["run_precursor_q"].to_numpy(dtype=np.float64) <= fdr
+    if not conf_m.any():
+        return pd.DataFrame(index=idx_empty, columns=run_ids, dtype=np.float64)
+    sub = precs.loc[conf_m]
+    fa_cols = [f"fa_{i}" for i in range(6) if f"fa_{i}" in sub.columns]
+    if fa_cols:
+        mat_fa = np.column_stack([sub[c].to_numpy(dtype=np.float64) for c in fa_cols])
+        raw_qty = np.sum(np.where(np.isfinite(mat_fa) & (mat_fa > 0.0), mat_fa, 0.0), axis=1)
+    elif "xic_area" in sub.columns:
+        raw_qty = sub["xic_area"].to_numpy(dtype=np.float64)
+    else:
+        raw_qty = np.zeros(len(sub), dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        log2_qty = np.where(np.isfinite(raw_qty) & (raw_qty > 0.0), np.log2(raw_qty), np.nan)
+    mseq = sub["mod_sequence"].astype(str).tolist() if "mod_sequence" in sub.columns else sub["sequence"].astype(str).tolist()
+    ch = sub["charge"].astype(int).tolist()
+    pids = [f"{ms}{z}" for ms, z in zip(mseq, ch)]
+    rids = sub["run_id"].astype(str).tolist()
+    sh_vec = np.array([float(shifts.get(r, 0.0)) for r in rids], dtype=np.float64)
+    norm_vals = log2_qty - sh_vec
+    tmp = pd.DataFrame({"precursor_id": pids, "run_id": rids, "val": norm_vals})
+    piv = tmp.pivot_table(index="precursor_id", columns="run_id", values="val", aggfunc="max")
+    piv = piv.reindex(columns=run_ids)
+    piv.index.name = "precursor_id"
+    return piv
 
 
 _EMPTY_PSM_COLS = ["run_id", "scan_num", "sequence", "charge", "own_score", "score", "spectrum_q", "peptide_q", "protein_q", "run_protein_q", "is_target", "decoy_rank", "proteins"]
@@ -4442,7 +4539,14 @@ def _empty_result(
     diag: dict[str, Any],
     design: pd.DataFrame | None = None,
 ) -> CupellaResult:
-    diag = {"converged": True, "nan_count": 0, "inf_count": 0, "cap_hit": False, **diag}
+    diag = {
+        "converged": True,
+        "nan_count": 0,
+        "inf_count": 0,
+        "cap_hit": False,
+        "profile_spectra_centroided": int(sum(int(r.get("profile_spectra_centroided", 0)) for r in run_meta_rows)),
+        **diag,
+    }
     if run_meta_rows:
         obs = pd.DataFrame(run_meta_rows).set_index("run_id")
         _attach_design(obs, design)
@@ -4461,7 +4565,52 @@ def _empty_result(
         run_metadata=obs,
         diagnostics=diag,
         precursors=pd.DataFrame(columns=["run_id", "protein_group", "proteins", "sequence", "charge", "n_mods", "mod_pos0", "mod_type0", "mod_pos1", "mod_type1", "calc_mass", "peptide_q", "protein_q", "run_idx", "minute", "amount", "q", "by_spectrum"]) if mode == "dda" else None,
+        precursor_matrix=pd.DataFrame(index=pd.Index([], name="precursor_id"), columns=rids, dtype=np.float64) if mode == "dia" else None,
     )
+
+
+def _assign_run_ids(paths: Sequence[Path]) -> list[str]:
+    """Assign deterministic, collision-free run_id stems across multi-directory inputs (stripping .mzML.gz)."""
+    raw_stems = [p.name[:-8] if p.name.lower().endswith(".mzml.gz") else p.stem for p in paths]
+    counts: dict[str, int] = {}
+    for s in raw_stems:
+        counts[s] = counts.get(s, 0) + 1
+    if all(c == 1 for c in counts.values()):
+        return raw_stems
+    used: set[str] = {s for s, c in counts.items() if c == 1}
+    seen_dup: dict[str, int] = {}
+    out: list[str] = []
+    for s in raw_stems:
+        if counts[s] == 1:
+            out.append(s)
+        else:
+            k = seen_dup.get(s, 0) + 1
+            cand = f"{s}_{k}"
+            while cand in used:
+                k += 1
+                cand = f"{s}_{k}"
+            seen_dup[s] = k
+            used.add(cand)
+            out.append(cand)
+    return out
+
+
+def _resolve_n_threads(threads: int | None) -> int:
+    """Resolve CPU thread count: explicit threads > OMP_NUM_THREADS > available CPU affinity/count (no 16-core cap)."""
+    if threads is not None and int(threads) > 0:
+        return int(threads)
+    env_val = os.environ.get("OMP_NUM_THREADS", "").strip()
+    if env_val:
+        try:
+            parsed = int(env_val)
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except AttributeError:
+        return max(1, os.cpu_count() or 1)
 
 
 def search(
@@ -4503,73 +4652,88 @@ def search(
     if fasta_path is not None and not fasta_path.is_file():
         raise FileNotFoundError(f"FASTA file not found: {fasta_path}")
 
-    n_threads = int(threads) if threads is not None and threads > 0 else max(1, min(16, os.cpu_count() or 1))
+    n_threads = _resolve_n_threads(threads)
     design_df = _normalize_design(design)
 
-    # Detect acquisition mode from the first run (unless library explicitly given)
-    at_hand: list[Any] = []
-    if library is not None:
-        mode = "dia"
-    else:
-        at_hand.append(_load_run(paths[0], n_threads))
-        m0 = at_hand[0].metadata()
-        mode = detect_acquisition_mode(m0)
+    with contextlib.ExitStack() as raw_stack:
+        resolved_paths: list[Path] = []
+        raw_tmp_dir: Path | None = None
+        for idx_p, p in enumerate(paths):
+            if is_vendor_raw_file(p):
+                if raw_tmp_dir is None:
+                    raw_tmp_dir = Path(raw_stack.enter_context(tempfile.TemporaryDirectory(prefix="cupella_raw_")))
+                resolved_paths.append(convert_vendor_to_mzml(p, raw_tmp_dir / f"run_{idx_p}"))
+            else:
+                resolved_paths.append(p)
+        paths = resolved_paths
 
-    enz_parsed = _parse_enzyme(enzyme)
-    enz_name, enz_code, _, _, _ = enz_parsed
-    ox_m, phos, pala, carbam, cvar_mods, cstat_mods, tmt_kit = _parse_modifications_ext(modifications)
-    if label_impurities is not None and tmt_kit is None:
-        raise ValueError("label_impurities needs a TMT kit among the modifications")
-    impurities = None if label_impurities is None else read_impurities(label_impurities)
-    if impurities is not None and tmt_kit is not None:
-        neighbour_matrices([name for name, _ in _TMT_KITS[tmt_kit][1]], "tmtpro", impurities)      # refuses a table without all channels before the search
-    if mode == "dia":
-        if tmt_kit is not None or cstat_mods or (library is not None and (enz_code != 0 or cvar_mods)):
-            raise ValueError(
-                f"With a pre-built DIA library (or TMT/static mods), enzyme={enz_name!r} and custom mods are supported only in DDA mode."
+        # Detect acquisition mode from the first run (unless library explicitly given)
+        at_hand: list[Any] = []
+        if library is not None:
+            mode = "dia"
+        else:
+            at_hand.append(_load_run(paths[0], n_threads))
+            m0 = at_hand[0].metadata()
+            mode = detect_acquisition_mode(m0)
+
+        enz_parsed = _parse_enzyme(enzyme)
+        enz_name, enz_code, _, _, _ = enz_parsed
+        ox_m, phos, pala, carbam, cvar_mods, cstat_mods, tmt_kit = _parse_modifications_ext(modifications)
+        if label_impurities is not None and tmt_kit is None:
+            raise ValueError("label_impurities needs a TMT kit among the modifications")
+        impurities = None if label_impurities is None else read_impurities(label_impurities)
+        if impurities is not None and tmt_kit is not None:
+            neighbour_matrices([name for name, _ in _TMT_KITS[tmt_kit][1]], "tmtpro", impurities)      # refuses a table without all channels before the search
+        if mode == "dia":
+            if tmt_kit is not None or cstat_mods or (library is not None and (enz_code != 0 or cvar_mods)):
+                raise ValueError(
+                    f"With a pre-built DIA library (or TMT/static mods), enzyme={enz_name!r} and custom mods are supported only in DDA mode."
+                )
+            if isinstance(library, SpectralLibrary):
+                if int(library.n_decoys_per_target) != _N_DECOYS_PER_TARGET:
+                    raise ValueError(f"SpectralLibrary must have n_decoys_per_target={_N_DECOYS_PER_TARGET}, got {library.n_decoys_per_target}")
+                lib_obj = library
+            elif library is not None:
+                lib_obj = load_tsv_library(library, n_decoys_per_target=_N_DECOYS_PER_TARGET, n_threads=n_threads, decoy_seed=decoy_seed)
+            else:
+                assert fasta_path is not None
+                names, seqs = read_fasta(fasta_path)
+                # Wide windows hold a modified peptide and its unmodified form together: decoys of modified forms keep the peptide.
+                database = _DdaDatabase(names, seqs, enz_parsed, ox_m, phos, False, carbam, cvar_mods, [], n_threads, displaced_decoys=True, decoy_seed=decoy_seed)
+                searches, teachers = [_search_directly(at_hand[0], database, cvar_mods, n_threads)], _Teachers()
+                teachers.add(searches[0])
+                if len(paths) > 1:
+                    at_hand.clear()             # one run in memory at a time; the library search reads them again
+                for p in paths[1:]:
+                    searches.append(_search_directly(_load_run(p, n_threads), database, cvar_mods, n_threads))
+                    teachers.add(searches[-1])
+                lib_obj, own = _library_of_runs(searches, teachers, database, fasta_path, enz_parsed, cvar_mods, n_threads)
+                del database, searches, teachers
+                ext.give_back_memory()
+            result = _search_dia_pipeline(
+                paths, fasta_path, lib_obj, fdr, flr, n_threads, design_df,
+                at_hand=at_hand, pala_req=pala, carbam_req=carbam,
             )
-        if any(site != 0 for site, _, _ in cvar_mods):
-            raise ValueError("Terminal custom variable modifications in DIA mode are supported only in DDA mode; use residue variable modifications.")
-        if isinstance(library, SpectralLibrary):
-            if int(library.n_decoys_per_target) != _N_DECOYS_PER_TARGET:
-                raise ValueError(f"SpectralLibrary must have n_decoys_per_target={_N_DECOYS_PER_TARGET}, got {library.n_decoys_per_target}")
-            lib_obj = library
-        elif library is not None:
-            lib_obj = load_tsv_library(library, n_decoys_per_target=_N_DECOYS_PER_TARGET, n_threads=n_threads, decoy_seed=decoy_seed)
-        else:
-            assert fasta_path is not None
-            names, seqs = read_fasta(fasta_path)
-            # Wide windows hold a modified peptide and its unmodified form together: decoys of modified forms keep the peptide.
-            database = _DdaDatabase(names, seqs, enz_parsed, ox_m, phos, False, carbam, cvar_mods, [], n_threads, displaced_decoys=True, decoy_seed=decoy_seed)
-            searches, teachers = [_search_directly(at_hand[0], database, cvar_mods, n_threads)], _Teachers()
-            teachers.add(searches[0])
-            if len(paths) > 1:
-                at_hand.clear()             # one run in memory at a time; the library search reads them again
-            for p in paths[1:]:
-                searches.append(_search_directly(_load_run(p, n_threads), database, cvar_mods, n_threads))
-                teachers.add(searches[-1])
-            lib_obj, own = _library_of_runs(searches, teachers, database, fasta_path, enz_parsed, cvar_mods, n_threads)
-            del database, searches, teachers
-            ext.give_back_memory()
-        result = _search_dia_pipeline(
-            paths, fasta_path, lib_obj, fdr, flr, n_threads, design_df,
-            at_hand=at_hand, pala_req=pala, carbam_req=carbam,
-        )
-        if library is None:
-            result.own_library = lib_obj
-            result.diagnostics["own_library"] = own
-            result.diagnostics["library_source"] = own.get("library_source", "own_learned")
-        else:
-            result.own_library = lib_obj
-            result.diagnostics["library_source"] = "external"
-        return result
+            if hasattr(result, "diagnostics") and isinstance(result.diagnostics, dict):
+                result.diagnostics["threads"] = int(n_threads)
+            if library is None:
+                result.own_library = lib_obj
+                result.diagnostics["own_library"] = own
+                result.diagnostics["library_source"] = own.get("library_source", "own_learned")
+            else:
+                result.own_library = lib_obj
+                result.diagnostics["library_source"] = "external"
+            return result
 
-    assert fasta_path is not None
-    return _search_dda_pipeline(
-        paths, fasta_path, ox_m, phos, pala, carbam, fdr, flr, n_threads, design_df,
-        at_hand=at_hand, custom_var_mods=cvar_mods, custom_static_mods=cstat_mods, tmt_kit=tmt_kit, enzyme=enzyme, impurities=impurities,
-        decoy_seed=decoy_seed,
-    )
+        assert fasta_path is not None
+        result = _search_dda_pipeline(
+            paths, fasta_path, ox_m, phos, pala, carbam, fdr, flr, n_threads, design_df,
+            at_hand=at_hand, custom_var_mods=cvar_mods, custom_static_mods=cstat_mods, tmt_kit=tmt_kit, enzyme=enzyme, impurities=impurities,
+            decoy_seed=decoy_seed,
+        )
+        if hasattr(result, "diagnostics") and isinstance(result.diagnostics, dict):
+            result.diagnostics["threads"] = int(n_threads)
+        return result
 
 
 def export_own_library(source: CupellaResult | SpectralLibrary, tsv_path: str | Path) -> Path:

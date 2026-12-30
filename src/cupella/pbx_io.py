@@ -224,6 +224,8 @@ def _load_from_reader(
             obs_cols[col] = arr
     lat = reader.latent()
     if lat is not None:
+        if lat.ndim < 1 or int(lat.shape[0]) != n_cells:
+            raise PbxError(f"Block 'latent' leading dimension {lat.shape} != n_cells {n_cells}")
         obsm["X_latent"] = lat
     obs = pd.DataFrame(obs_cols, index=cell_index)
 

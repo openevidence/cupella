@@ -23,6 +23,7 @@
 #include "target_law.hpp"
 #include "isobaric.hpp"
 #include "dia_core.hpp"
+#include "quant_core.hpp"
 #include "evidence_core.hpp"
 #include "hgb_core.hpp"
 #include "ptm_core.hpp"
@@ -1332,6 +1333,7 @@ PYBIND11_MODULE(_cupella_ext, m) {
             d["faims_cv"] = vec_to_np(r.faims_cv);
             d["mobility_lo"] = vec_to_np(r.mobility_lo);
             d["mobility_hi"] = vec_to_np(r.mobility_hi);
+            d["n_profile_centroided"] = r.n_profile_centroided;
             return d;
         })
         .def("spectrum_peaks", [](const SpectraRun& r, int64_t idx) {
@@ -3676,4 +3678,58 @@ PYBIND11_MODULE(_cupella_ext, m) {
         nnls_lawson_hanson(A.data(), m_rows, n_cols, b.data(), x, conv, n_iter);
         return py::make_tuple(vec_to_np(x), conv, n_iter);
     });
+
+    m.def("maxlfq_rollup_batch", [](
+        py::array_t<double, py::array::c_style | py::array::forcecast> M,
+        py::array_t<int64_t, py::array::c_style | py::array::forcecast> group_offsets,
+        int n_threads
+    ) {
+        if (M.ndim() != 2 || group_offsets.ndim() != 1 || group_offsets.shape(0) < 1) {
+            throw std::invalid_argument("maxlfq_rollup_batch: M must be 2D and group_offsets 1D with len >= 1");
+        }
+        int64_t nf = static_cast<int64_t>(M.shape(0));
+        int64_t nr = static_cast<int64_t>(M.shape(1));
+        int64_t ng = static_cast<int64_t>(group_offsets.shape(0)) - 1;
+        std::vector<double> flat;
+        {
+            py::gil_scoped_release rel;
+            flat = maxlfq_rollup_batch_cpp(M.data(), nf, nr, group_offsets.data(), ng, n_threads);
+        }
+        py::array_t<double> arr({static_cast<py::ssize_t>(ng), static_cast<py::ssize_t>(nr)});
+        if (!flat.empty()) std::memcpy(arr.mutable_data(), flat.data(), flat.size() * sizeof(double));
+        return arr;
+    }, py::arg("M"), py::arg("group_offsets"), py::arg("n_threads") = 0);
+
+    m.def("delayed_normalize_large_n_cpp", [](
+        py::array_t<double, py::array::c_style | py::array::forcecast> M,
+        int n_threads
+    ) {
+        if (M.ndim() != 2) throw std::invalid_argument("delayed_normalize_large_n_cpp: M must be 2D");
+        int64_t np_ = static_cast<int64_t>(M.shape(0));
+        int64_t nr_ = static_cast<int64_t>(M.shape(1));
+        std::vector<double> shifts;
+        {
+            py::gil_scoped_release rel;
+            shifts = delayed_normalize_large_n_cpp(M.data(), np_, nr_, n_threads);
+        }
+        return vec_to_np(shifts);
+    }, py::arg("M"), py::arg("n_threads") = 0);
+
+    m.def("interference_weighted_precursor_quant_large_n_batch", [](
+        py::array_t<double, py::array::c_style | py::array::forcecast> F_batch,
+        int n_threads
+    ) {
+        if (F_batch.ndim() != 3) throw std::invalid_argument("F_batch must be 3D (n_prec, n_runs, n_frags)");
+        int64_t npq = static_cast<int64_t>(F_batch.shape(0));
+        int64_t nr = static_cast<int64_t>(F_batch.shape(1));
+        int64_t nf = static_cast<int64_t>(F_batch.shape(2));
+        std::vector<double> flat;
+        {
+            py::gil_scoped_release rel;
+            flat = interference_weighted_precursor_quant_large_n_batch_cpp(F_batch.data(), npq, nr, nf, n_threads);
+        }
+        py::array_t<double> arr({static_cast<py::ssize_t>(npq), static_cast<py::ssize_t>(nr)});
+        if (!flat.empty()) std::memcpy(arr.mutable_data(), flat.data(), flat.size() * sizeof(double));
+        return arr;
+    }, py::arg("F_batch"), py::arg("n_threads") = 0);
 }
