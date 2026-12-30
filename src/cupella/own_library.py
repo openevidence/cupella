@@ -147,7 +147,7 @@ def _format_mod_seq(
         base_k = k & 63
         st = sites_map.get(base_k, 0)
         dm = float(mod_masses[k])
-        if st == 1 and p == 0:
+        if st in (1, 3) and p == 0:
             nterm_tags.append("(UniMod:1)" if abs(dm - 42.010565) < 1e-3 else f"({dm:+.6f})")
         elif st == 2 and p == len(seq) - 1:
             cterm_tags.append(f"({dm:+.6f})")

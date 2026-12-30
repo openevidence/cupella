@@ -2,6 +2,22 @@
 
 All notable changes to CUPELLA are documented in this file.
 
+## [0.20.1] - 2026-12-30
+
+### Fixed
+- **DDA DIA-NN / MSstats quantification & zero cross-mod bleed (`src/cupella/export.py`, `src/cupella/engine.py`):** Emit canonical `mod_sequence` on DDA `psms` and `precursors`; in `export_diann` and `export_msstats`, collapse duplicate `(Run, Precursor.Id)` DDA rows to one best-scoring row and join measured MS1 precursor quantities strictly by `(run, mod_sequence, charge)` with zero unmodified-to-modified bleed (on real *E. coli* DDA: `46,316` PSMs collapsed to `13,651` unique `(Run, Precursor.Id)` rows, `0` duplicates, `13,630` non-zero MS1 quantities).
+- **Strict PSM-level, `0`-error HUPO-PSI `mzIdentML 1.2.0` export (`src/cupella/export.py`):** Keep `export_mzidentml` strictly PSM-level (`46,316 / 46,316` DDA PSMs preserved, zero collapsing) and validate with `0` errors under the official `mzIdentML1.2.0.xsd` via both `xmlschema` and `lxml.etree.XMLSchema` across populated multi-spectrum DDA, populated DIA/AIF (real non-zero `experimentalMassToCharge`), and 0-hit `CupellaResult` (`Pep_0` + `SII_0_1` placeholder inside `SIR_0`), with real FASTA `SearchDatabase/@location`, strict `<FileFormat>` -> `<DatabaseName>` order, per-run `<SpectraData>` + `<SpectrumIDFormat>`, UNIMOD `<Modification>`, `cvParam` before `userParam`, and populated `<PeptideHypothesis>` on every PDH.
+- **Canonical FASTA `GN=` genes, library-only DIA `Genes`, and blank `PEP` (`src/cupella/library.py`, `src/cupella/_core/bindings.cpp`, `src/cupella/engine.py`, `src/cupella/export.py`):** Parse canonical UniProt `GN=` gene symbols and descriptions from FASTA headers (leaving `Genes` strictly blank `""` when `GN=` is absent in FASTA — eliminating `FASN->FAS` / `SOD1->SODC` collisions), preserve explicit library `Genes` values in library-only DIA when FASTA metadata is absent across both `report.tsv` and `report.pg_matrix.tsv`, and keep uncomputed `PEP` strictly blank `""`.
+- **Strict paired within-donor differential abundance (`src/cupella/quant.py`):** Extend `pbx_differential_abundance(..., donor_col=)` with Smyth (2004) EB-moderated 1-sample paired `t`-tests strictly when all donors in the contrast appear in both conditions (`n_donors >= 2`), allowing cross-run paired donors under `within_run=True`, computing `mean_a` and `mean_b` strictly over the paired finite subset (`mean_a - mean_b == log2_fc` identically under missing values), and raising an explicit `ValueError` on mixed paired+unpaired designs or `< 2` paired donors (`0` FPs under `±3 log2` donor offsets).
+- **Consistent Protein-N-term vs Peptide-N-term site chemistry (`src/cupella/_core/chemistry.hpp`, `src/cupella/engine.py`, `src/cupella/own_library.py`):** Track `family_is_prot_nterm` (`pos 1` Met-intact or `pos 2` post-Met-cleaved) in `DigestDB`; consistently map `Acetyl@N-term` / `Acetyl@Protein-N-term` and custom `mass@Protein-N-term` to `site == 3` while keeping `Acetyl@Peptide-N-term` / custom `mass@Peptide-N-term` at `site == 1` with 100% symmetric target-decoy competition (real 15-min Human HeLa Astral DIA: `716` true protein-N-term `(UniMod:1)` precursors at `0` entrapments, `97,979` total 1% precursors).
+- **Clean `g++-14 -O3 -fopenmp -Wall -Wextra -Werror` build (`src/cupella/_core/protein_core.hpp`):** Replaced range `std::vector::insert` in `proteins_of_neighbours` with `reserve` + `push_back` loop so all 5 compilers (`g++-14`, `g++-13`, `clang++-19` OpenMP/no-OpenMP/`-U__unix__`) build cleanly at `-O3 -Wall -Wextra -Werror` with zero `-Wno-*` suppressions.
+
+### Verified Zero-Drift Core Parity (`v0.19.0` -> `v0.20.1`)
+- *E. coli* DIA (`AIF_Ecoli_01.mzML`): `13,204 == 13,204` 1% precursors, `1,601 == 1,601` 1% protein groups, `28 == 28` entrapments.
+- *E. coli* DDA (`pxd028735_dda_ecoli_01.mzML`): `46,316 == 46,316` 1% PSMs, `1,490 == 1,490` 1% protein groups, `545 == 545` entrapments.
+- Human HeLa Astral DIA (60-core): `97,066 == 97,066` 1% precursors, `7,088 == 7,088` 1% protein groups, `775 == 775` entrapments.
+- All 5 canonical null classes clean (`0` FPs across depth 1x/10x, `0` diff `1t==60t` & FASTA shuffle, identical `0.0659` 5-seed flip share, `0` wrong-species FPs, `0` noise FPs at 50/200/1000 spectra, and `0` FPs on paired multi-donor null).
+
 ## [0.19.0] - 2026-12-29
 
 ### Added

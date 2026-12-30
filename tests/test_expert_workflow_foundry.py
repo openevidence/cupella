@@ -862,3 +862,354 @@ def test_profile_spectra_centroided_reported_in_diagnostics_dda_and_dia(tmp_path
     assert res_dia_hit.diagnostics["profile_spectra_centroided"] == len(dia_hit_specs)
     assert int(res_dia_hit.run_metadata["profile_spectra_centroided"].iloc[0]) == len(dia_hit_specs)
 
+def test_dda_export_diann_msstats_nonzero_quant_zero_dups_and_zero_cross_mod_bleed(tmp_path: Path) -> None:
+    """DDA export_diann/export_msstats collapses duplicate (Run, Precursor.Id) rows to one best-scoring row
+    with exact MS1 precursor quantities, and never bleeds unmodified intensities onto modified peptidoforms."""
+    from cupella.export import export_diann, export_msstats
+
+    psms = pd.DataFrame([
+        {"run_id": "runA", "is_target": True, "spectrum_q": 0.001, "protein_q": 0.001, "run_protein_q": 0.001,
+         "protein_group": "sp|P00441|SODC_HUMAN", "proteins": "sp|P00441|SODC_HUMAN",
+         "sequence": "GDGPVQGIINFEQK", "mod_sequence": "(UniMod:1)GDGPVQGIINFEQK", "charge": 2,
+         "score": 8.5, "rt_min": 12.1, "precursor_amount": 1.25e6},
+        {"run_id": "runA", "is_target": True, "spectrum_q": 0.005, "protein_q": 0.001, "run_protein_q": 0.001,
+         "protein_group": "sp|P00441|SODC_HUMAN", "proteins": "sp|P00441|SODC_HUMAN",
+         "sequence": "GDGPVQGIINFEQK", "mod_sequence": "(UniMod:1)GDGPVQGIINFEQK", "charge": 2,
+         "score": 5.2, "rt_min": 12.2, "precursor_amount": 0.0},
+        {"run_id": "runA", "is_target": True, "spectrum_q": 0.001, "protein_q": 0.001, "run_protein_q": 0.001,
+         "protein_group": "sp|P00441|SODC_HUMAN", "proteins": "sp|P00441|SODC_HUMAN",
+         "sequence": "DLSVTPLYSQTEK", "mod_sequence": "DLSVTPLYSQTEK", "charge": 3,
+         "score": 9.0, "rt_min": 15.0, "precursor_amount": 5.0e6},
+        {"run_id": "runA", "is_target": True, "spectrum_q": 0.002, "protein_q": 0.001, "run_protein_q": 0.001,
+         "protein_group": "sp|P00441|SODC_HUMAN", "proteins": "sp|P00441|SODC_HUMAN",
+         "sequence": "DLSVTPLYSQTEK", "mod_sequence": "DLS(UniMod:21)VT(UniMod:21)PLYSQTEK", "charge": 3,
+         "score": 8.2, "rt_min": 16.0, "precursor_amount": 0.0},
+    ])
+    precursors = pd.DataFrame([
+        {"run_id": "runA", "protein_group": "sp|P00441|SODC_HUMAN", "sequence": "GDGPVQGIINFEQK",
+         "mod_sequence": "(UniMod:1)GDGPVQGIINFEQK", "charge": 2, "amount": 2.5e6},
+        {"run_id": "runA", "protein_group": "sp|P00441|SODC_HUMAN", "sequence": "DLSVTPLYSQTEK",
+         "mod_sequence": "DLSVTPLYSQTEK", "charge": 3, "amount": 5.0e6},
+        {"run_id": "runA", "protein_group": "sp|P00441|SODC_HUMAN", "sequence": "DLSVTPLYSQTEK",
+         "mod_sequence": "DLS(UniMod:21)VT(UniMod:21)PLYSQTEK", "charge": 3, "amount": 0.0},
+    ])
+    pm = pd.DataFrame({"runA": [22.5]}, index=pd.Index(["sp|P00441|SODC_HUMAN"], name="protein_group"))
+    res = cupella.CupellaResult(
+        mode="dda", psms=psms, peptides=psms.iloc[[0, 2, 3]].copy(),
+        proteins=pd.DataFrame([{"protein_group": "sp|P00441|SODC_HUMAN", "is_target": True, "protein_q": 0.001}]),
+        precursors=precursors, protein_matrix=pm, precursor_matrix=None, ptm_sites=pd.DataFrame(),
+        precursor_counts=pd.DataFrame(),
+        run_metadata=pd.DataFrame({"file": ["/data/runA.mzML"]}, index=pd.Index(["runA"], name="run_id")),
+        diagnostics={"fdr_target": 0.01},
+    )
+    out_d = tmp_path / "exp_dda"
+    w = export_diann(res, out_d)
+    p_ms = export_msstats(res, out_d)
+
+    rep = pd.read_csv(w["report_tsv"], sep="\t", keep_default_na=False)
+    assert len(rep) == 3, f"Expected 3 unique (Run, Precursor.Id) rows after collapsing duplicate PSM, got {len(rep)}"
+    assert not rep.duplicated(subset=["Run", "Precursor.Id"]).any()
+    ac_row = rep.loc[rep["Modified.Sequence"] == "(UniMod:1)GDGPVQGIINFEQK"].iloc[0]
+    assert float(ac_row["Precursor.Quantity"]) == pytest.approx(2.5e6)
+    assert float(ac_row["Precursor.Normalised"]) == pytest.approx(2.5e6)
+    unmod_q = float(rep.loc[rep["Modified.Sequence"] == "DLSVTPLYSQTEK", "Precursor.Quantity"].iloc[0])
+    phos_q = float(rep.loc[rep["Modified.Sequence"] == "DLS(UniMod:21)VT(UniMod:21)PLYSQTEK", "Precursor.Quantity"].iloc[0])
+    assert unmod_q == pytest.approx(5.0e6)
+    assert phos_q == pytest.approx(0.0), f"Unmodified 5e6 bled onto modified form: {phos_q}"
+
+    ms = pd.read_csv(p_ms)
+    assert len(ms) == 3
+    assert float(ms.loc[ms["PeptideSequence"] == "(UniMod:1)GDGPVQGIINFEQK", "Intensity"].iloc[0]) == pytest.approx(2.5e6)
+    assert float(ms.loc[ms["PeptideSequence"] == "DLS(UniMod:21)VT(UniMod:21)PLYSQTEK", "Intensity"].iloc[0]) == pytest.approx(0.0)
+
+
+def test_mzidentml_strict_psm_level_and_xsd_structure_dda_dia_and_empty(tmp_path: Path) -> None:
+    """export_mzidentml stays strictly PSM-level (zero collapsing of repeated DDA PSMs) and emits HUPO-PSI
+    mzIdentML 1.2.0 XSD-valid XML across populated DDA, populated DIA/AIF, and 0-hit CupellaResult."""
+    from cupella.export import export_mzidentml
+
+    ns = {"m": "http://psidev.info/psi/pi/mzIdentML/1.2"}
+
+    # 1. Populated multi-spectrum DDA with TWO repeated PSMs for the same (runA, precursor) + second run
+    psms_dda = pd.DataFrame([
+        {"run_id": "runA", "scan_num": 101, "is_target": True, "spectrum_q": 0.001, "protein_q": 0.001,
+         "protein_group": "sp|P00441|SODC_HUMAN", "proteins": "sp|P00441|SODC_HUMAN",
+         "sequence": "GDGPVQGIINFEQK", "mod_sequence": "(UniMod:1)GDGPVQGIINFEQK", "charge": 2, "score": 8.5},
+        {"run_id": "runA", "scan_num": 102, "is_target": True, "spectrum_q": 0.004, "protein_q": 0.001,
+         "protein_group": "sp|P00441|SODC_HUMAN", "proteins": "sp|P00441|SODC_HUMAN",
+         "sequence": "GDGPVQGIINFEQK", "mod_sequence": "(UniMod:1)GDGPVQGIINFEQK", "charge": 2, "score": 6.1},
+        {"run_id": "runB", "scan_num": 205, "is_target": True, "spectrum_q": 0.002, "protein_q": 0.002,
+         "protein_group": "sp|P49327|FAS_HUMAN", "proteins": "sp|P49327|FAS_HUMAN",
+         "sequence": "TATSEYQTFFNPR", "mod_sequence": "TATS(UniMod:21)EYQTFFNPR", "charge": 2, "score": 7.4},
+    ])
+    res_dda = cupella.CupellaResult(
+        mode="dda", psms=psms_dda, peptides=psms_dda.iloc[[0, 2]].copy(),
+        proteins=pd.DataFrame([
+            {"protein_group": "sp|P00441|SODC_HUMAN", "is_target": True, "protein_q": 0.001},
+            {"protein_group": "sp|P49327|FAS_HUMAN", "is_target": True, "protein_q": 0.002},
+        ]),
+        precursors=pd.DataFrame([
+            {"run_id": "runA", "sequence": "GDGPVQGIINFEQK", "mod_sequence": "(UniMod:1)GDGPVQGIINFEQK", "charge": 2, "amount": 2.5e6},
+        ]),
+        protein_matrix=pd.DataFrame({"runA": [21.0, np.nan], "runB": [np.nan, 19.5]},
+                                    index=pd.Index(["sp|P00441|SODC_HUMAN", "sp|P49327|FAS_HUMAN"], name="protein_group")),
+        precursor_matrix=None, ptm_sites=pd.DataFrame(), precursor_counts=pd.DataFrame(),
+        run_metadata=pd.DataFrame({"file": ["/data/runA.mzML", "/data/runB.mzML"]}, index=pd.Index(["runA", "runB"], name="run_id")),
+        diagnostics={"fdr_target": 0.01, "fasta": "/data/human.fasta"},
+    )
+    p_dda = export_mzidentml(res_dda, tmp_path / "mzid_dda")
+    root_dda = ET.parse(p_dda).getroot()
+    # Strictly PSM-level: ALL 3 DDA PSMs preserved (zero collapsing!)
+    sirs_dda = root_dda.findall(".//m:SpectrumIdentificationResult", ns)
+    siis_dda = root_dda.findall(".//m:SpectrumIdentificationItem", ns)
+    assert len(sirs_dda) == 3 and len(siis_dda) == 3, f"Expected all 3 DDA PSMs preserved, got {len(siis_dda)}"
+    sdb = root_dda.find(".//m:SearchDatabase", ns)
+    assert sdb is not None and sdb.attrib["location"] == "/data/human.fasta"
+    assert [c.tag.split("}")[-1] for c in list(sdb)][:2] == ["FileFormat", "DatabaseName"]
+    sds = root_dda.findall(".//m:SpectraData", ns)
+    assert [sd.attrib["location"] for sd in sds] == ["/data/runA.mzML", "/data/runB.mzML"]
+    for sd in sds:
+        assert sd.find("m:SpectrumIDFormat/m:cvParam[@accession='MS:1000776']", ns) is not None
+    mods = root_dda.findall(".//m:Peptide/m:Modification", ns)
+    assert {(m.attrib["location"], m.find("m:cvParam", ns).attrib["accession"]) for m in mods} == {("0", "UNIMOD:1"), ("4", "UNIMOD:21")}
+    for sii in siis_dda:
+        assert float(sii.attrib["experimentalMassToCharge"]) > 300.0
+        tags = [c.tag.split("}")[-1] for c in list(sii)]
+        if "cvParam" in tags and "userParam" in tags:
+            assert tags.index("cvParam") < tags.index("userParam")
+    pdhs = root_dda.findall(".//m:ProteinDetectionHypothesis", ns)
+    assert len(pdhs) == 2
+    for pdh in pdhs:
+        assert len(pdh.findall("m:PeptideHypothesis/m:SpectrumIdentificationItemRef", ns)) >= 1
+
+    # 2. Populated DIA/AIF without calc_mass/exp_mz must still emit real non-zero experimentalMassToCharge
+    psms_dia = pd.DataFrame([
+        {"run_id": "dia1", "is_target": True, "precursor_q": 0.001, "run_precursor_q": 0.001, "protein_q": 0.001,
+         "protein_group": "sp|P00441|SODC_HUMAN", "proteins": "sp|P00441|SODC_HUMAN",
+         "sequence": "GDGPVQGIINFEQK", "mod_sequence": "GDGPVQGIINFEQK", "charge": 2, "score": 9.1},
+    ])
+    res_dia = cupella.CupellaResult(
+        mode="dia", psms=psms_dia, peptides=psms_dia.copy(),
+        proteins=pd.DataFrame([{"protein_group": "sp|P00441|SODC_HUMAN", "is_target": True, "protein_q": 0.001}]),
+        precursors=pd.DataFrame(), protein_matrix=pd.DataFrame({"dia1": [20.0]}, index=["sp|P00441|SODC_HUMAN"]),
+        precursor_matrix=None, ptm_sites=pd.DataFrame(), precursor_counts=pd.DataFrame(),
+        run_metadata=pd.DataFrame({"file": ["/data/dia1.mzML"]}, index=pd.Index(["dia1"], name="run_id")),
+        diagnostics={"fdr_target": 0.01, "fasta": "/data/human.fasta"},
+    )
+    p_dia = export_mzidentml(res_dia, tmp_path / "mzid_dia")
+    root_dia = ET.parse(p_dia).getroot()
+    sii_dia = root_dia.find(".//m:SpectrumIdentificationItem", ns)
+    assert sii_dia is not None and float(sii_dia.attrib["experimentalMassToCharge"]) > 700.0
+
+    # 3. 0-hit CupellaResult emits Pep_0 + SII_0_1 inside SIR_0 for strict mzIdentML 1.2.0 XSD compliance
+    res_empty = cupella.CupellaResult(
+        mode="dda", psms=pd.DataFrame(), peptides=pd.DataFrame(), proteins=pd.DataFrame(),
+        precursors=pd.DataFrame(), protein_matrix=pd.DataFrame(), precursor_matrix=None,
+        ptm_sites=pd.DataFrame(), precursor_counts=pd.DataFrame(),
+        run_metadata=pd.DataFrame({"file": ["/data/empty.mzML"]}, index=pd.Index(["empty"], name="run_id")),
+        diagnostics={"fdr_target": 0.01, "fasta": "/data/human.fasta"},
+    )
+    p_emp = export_mzidentml(res_empty, tmp_path / "mzid_empty")
+    root_emp = ET.parse(p_emp).getroot()
+    pep0 = root_emp.find(".//m:SequenceCollection/m:Peptide[@id='Pep_0']", ns)
+    assert pep0 is not None and pep0.find("m:PeptideSequence", ns) is not None
+    sii0 = root_emp.find(".//m:SpectrumIdentificationResult[@id='SIR_0']/m:SpectrumIdentificationItem[@id='SII_0_1']", ns)
+    assert sii0 is not None
+    assert sii0.attrib["rank"] == "0" and sii0.attrib["chargeState"] == "0"
+    assert sii0.attrib["experimentalMassToCharge"] == "0.0" and sii0.attrib["peptide_ref"] == "Pep_0"
+    assert sii0.attrib["passThreshold"] == "false"
+
+
+def test_export_canonical_fasta_gn_library_only_genes_and_blank_pep(tmp_path: Path) -> None:
+    """Genes uses canonical FASTA GN= when FASTA metadata is present (strictly blank when GN= is absent, zero
+    FASN->FAS or SOD1->SODC collisions), preserves explicit library Genes in library-only DIA, and leaves uncomputed PEP blank."""
+    from cupella.export import export_diann
+    from cupella.library import load_tsv_library, read_fasta_gene_map
+
+    fa = tmp_path / "uniprot.fasta"
+    fa.write_text(
+        ">sp|P00441|SODC_HUMAN Superoxide dismutase [Cu-Zn] OS=Homo sapiens OX=9606 GN=SOD1 PE=1 SV=2\n"
+        "ATKAVCVLKGDGPVQGIINFEQK\n"
+        ">sp|P49327|FAS_HUMAN Fatty acid synthase OS=Homo sapiens OX=9606 PE=1 SV=3\n"
+        "TATSEYQTFFNPR\n",
+        encoding="utf-8",
+    )
+    gmap, dmap = read_fasta_gene_map(fa)
+    assert gmap["sp|P00441|SODC_HUMAN"] == "SOD1" and gmap["P00441"] == "SOD1"
+    assert "sp|P49327|FAS_HUMAN" not in gmap and "P49327" not in gmap
+
+    psms = pd.DataFrame([
+        {"run_id": "r1", "is_target": True, "spectrum_q": 0.001, "protein_q": 0.001,
+         "protein_group": "sp|P00441|SODC_HUMAN", "proteins": "sp|P00441|SODC_HUMAN",
+         "sequence": "GDGPVQGIINFEQK", "mod_sequence": "GDGPVQGIINFEQK", "charge": 2, "score": 8.0, "precursor_amount": 1e6},
+        {"run_id": "r1", "is_target": True, "spectrum_q": 0.002, "protein_q": 0.002,
+         "protein_group": "sp|P49327|FAS_HUMAN", "proteins": "sp|P49327|FAS_HUMAN",
+         "sequence": "TATSEYQTFFNPR", "mod_sequence": "TATSEYQTFFNPR", "charge": 2, "score": 7.0, "precursor_amount": 2e6},
+    ])
+    pm = pd.DataFrame({"r1": [20.0, 21.0]}, index=pd.Index(["sp|P00441|SODC_HUMAN", "sp|P49327|FAS_HUMAN"], name="protein_group"))
+    res_fa = cupella.CupellaResult(
+        mode="dda", psms=psms, peptides=psms.copy(),
+        proteins=pd.DataFrame([
+            {"protein_group": "sp|P00441|SODC_HUMAN", "is_target": True, "protein_q": 0.001},
+            {"protein_group": "sp|P49327|FAS_HUMAN", "is_target": True, "protein_q": 0.002},
+        ]),
+        precursors=pd.DataFrame(), protein_matrix=pm, precursor_matrix=None, ptm_sites=pd.DataFrame(),
+        precursor_counts=pd.DataFrame(),
+        run_metadata=pd.DataFrame({"file": ["/d/r1.mzML"]}, index=pd.Index(["r1"], name="run_id")),
+        diagnostics={"fdr_target": 0.01, "fasta": str(fa), "protein_genes": gmap, "protein_descriptions": dmap},
+    )
+    w_fa = export_diann(res_fa, tmp_path / "exp_fa")
+    rep_fa = pd.read_csv(w_fa["report_tsv"], sep="\t", keep_default_na=False)
+    pgm_fa = pd.read_csv(w_fa["pg_matrix_tsv"], sep="\t", keep_default_na=False)
+    assert list(rep_fa["Genes"]) == ["SOD1", ""]
+    assert list(pgm_fa["Genes"]) == ["SOD1", ""]
+    assert list(rep_fa["PEP"]) == ["", ""], "Uncomputed PEP must stay strictly blank, never aliasing q-value!"
+
+    # Library-only DIA (no FASTA metadata): explicit Genes column in TSV library must be preserved!
+    lib_tsv = tmp_path / "lib.tsv"
+    lib_tsv.write_text(
+        "PrecursorMz\tProductMz\tLibraryIntensity\tPrecursorCharge\tModifiedPeptideSequence\tStrippedPeptide\tProteinId\tGenes\tFragmentType\tFragmentSeriesNumber\tFragmentCharge\n"
+        "745.38\t400.20\t1.0\t2\tGDGPVQGIINFEQK\tGDGPVQGIINFEQK\tsp|P00441|SODC_HUMAN\tSOD1\ty\t3\t1\n"
+        "745.38\t500.25\t0.8\t2\tGDGPVQGIINFEQK\tGDGPVQGIINFEQK\tsp|P00441|SODC_HUMAN\tSOD1\ty\t4\t1\n"
+        "780.37\t420.22\t1.0\t2\tTATSEYQTFFNPR\tTATSEYQTFFNPR\tsp|P49327|FAS_HUMAN\tFASN\ty\t3\t1\n"
+        "780.37\t530.28\t0.7\t2\tTATSEYQTFFNPR\tTATSEYQTFFNPR\tsp|P49327|FAS_HUMAN\tFASN\ty\t4\t1\n",
+        encoding="utf-8",
+    )
+    lib_obj = load_tsv_library(lib_tsv, n_decoys_per_target=3, n_threads=1)
+    assert lib_obj.protein_genes is not None
+    assert lib_obj.protein_genes["sp|P00441|SODC_HUMAN"] == "SOD1"
+    assert lib_obj.protein_genes["sp|P49327|FAS_HUMAN"] == "FASN"
+
+    res_lib = cupella.CupellaResult(
+        mode="dia", psms=psms.assign(precursor_q=[0.001, 0.002], run_precursor_q=[0.001, 0.002]),
+        peptides=psms.copy(), proteins=res_fa.proteins.copy(), precursors=pd.DataFrame(),
+        protein_matrix=pm, precursor_matrix=None, ptm_sites=pd.DataFrame(), precursor_counts=pd.DataFrame(),
+        run_metadata=res_fa.run_metadata.copy(), diagnostics={"fdr_target": 0.01}, own_library=lib_obj,
+    )
+    w_lib = export_diann(res_lib, tmp_path / "exp_lib")
+    rep_lib = pd.read_csv(w_lib["report_tsv"], sep="\t", keep_default_na=False)
+    pgm_lib = pd.read_csv(w_lib["pg_matrix_tsv"], sep="\t", keep_default_na=False)
+    assert list(rep_lib["Genes"]) == ["SOD1", "FASN"]
+    assert list(pgm_lib["Genes"]) == ["SOD1", "FASN"]
+
+
+def test_pbx_paired_within_donor_null_nan_identity_multirun_and_mixed_error() -> None:
+    """Paired within-donor donor_col=: (1) 0 FPs under +-3 log2 donor offsets & strong power on true shift;
+    (2) mean_a - mean_b == log2_fc identically under NaNs; (3) multi-run paired donor works with within_run=True;
+    (4) mixed paired+unpaired design and <2 paired donors raise explicit ValueError."""
+    from cupella.quant import pbx_differential_abundance
+
+    rng = np.random.default_rng(20261230)
+    n_prot, n_donors, cells_per = 300, 5, 10
+    donor_ids, cell_types, run_ids, cols = [], [], [], []
+    donor_offsets = rng.normal(0.0, 3.0, size=(n_prot, n_donors))
+    mat = np.empty((n_prot, n_donors * 2 * cells_per), dtype=np.float64)
+    c = 0
+    for d in range(n_donors):
+        for r_idx, ct in enumerate(("T_cell", "Monocyte")):
+            for k in range(cells_per):
+                donor_ids.append(f"D{d}")
+                cell_types.append(ct)
+                # Assay each donor's two conditions across two distinct runs!
+                run_ids.append(f"Run_{d}_{r_idx}")
+                cols.append(f"D{d}_{ct}_{k}")
+                mat[:, c] = 20.0 + donor_offsets[:, d] + rng.normal(0.0, 0.35, size=n_prot)
+                c += 1
+
+    # Inject asymmetric missing values on D0(T_cell) and D1(Monocyte) for first 50 proteins
+    df_null = pd.DataFrame(mat, index=[f"P{i:03d}" for i in range(n_prot)], columns=cols)
+    df_null.iloc[:50, 0:cells_per] = np.nan
+    df_null.iloc[:50, (2 * cells_per + cells_per):(4 * cells_per)] = np.nan
+
+    # Multi-run paired donor works cleanly even with within_run=True!
+    da_null = pbx_differential_abundance(
+        df_null, groups=cell_types, group_a="T_cell", group_b="Monocyte",
+        donors=donor_ids, runs=run_ids, within_run=True, normalize=False,
+    )
+    assert int((da_null["q_value"] <= 0.05).sum()) == 0
+    tested_mask = da_null["log2_fc"].notna()
+    max_id_err = float(np.max(np.abs((da_null.loc[tested_mask, "mean_a"] - da_null.loc[tested_mask, "mean_b"]) - da_null.loc[tested_mask, "log2_fc"])))
+    assert max_id_err < 1e-12, f"mean_a - mean_b != log2_fc under NaNs: max_err={max_id_err}"
+
+    # Plant +1.8 log2 shift on first 20 proteins -> strong power + exact paired identity
+    df_sig = df_null.copy()
+    t_mask = np.asarray(cell_types) == "T_cell"
+    df_sig.iloc[:20, t_mask] += 1.8
+    da_sig = pbx_differential_abundance(
+        df_sig, groups=cell_types, group_a="T_cell", group_b="Monocyte",
+        donors=donor_ids, normalize=False,
+    )
+    assert int((da_sig.iloc[:20]["q_value"] <= 0.01).sum()) >= 18
+    assert float(da_sig.iloc[:20]["log2_fc"].median()) == pytest.approx(1.8, abs=0.25)
+
+    # Mixed paired + unpaired design (D0, D1 in both; D2 only in T_cell) MUST raise ValueError (never silently drop D2!)
+    keep_mixed = [i for i in range(len(cols)) if not (donor_ids[i] in ("D2", "D3", "D4") and cell_types[i] == "Monocyte")]
+    with pytest.raises(ValueError, match="multiple conditions"):
+        pbx_differential_abundance(
+            df_null.iloc[:, keep_mixed],
+            groups=[cell_types[i] for i in keep_mixed],
+            group_a="T_cell", group_b="Monocyte",
+            donors=[donor_ids[i] for i in keep_mixed],
+            normalize=False,
+        )
+
+    # < 2 paired donors (only D0 in both) MUST raise ValueError!
+    keep_one = [i for i in range(len(cols)) if donor_ids[i] == "D0"]
+    with pytest.raises(ValueError, match="paired donor"):
+        pbx_differential_abundance(
+            df_null.iloc[:, keep_one],
+            groups=[cell_types[i] for i in keep_one],
+            group_a="T_cell", group_b="Monocyte",
+            donors=[donor_ids[i] for i in keep_one],
+            normalize=False,
+        )
+
+
+def test_protein_nterm_mod_pos1_pos2_only_builtin_and_custom_consistent(tmp_path: Path) -> None:
+    """Built-in Acetyl@N-term / Acetyl@Protein-N-term AND custom mass@Protein-N-term consistently map to site=3
+    (protein N-term pos 1 Met-intact & pos 2 post-Met-cleaved, blocking internal tryptic peptides like LTGMAFR),
+    while @Peptide-N-term maps to site=1 (all peptide N-termini)."""
+    from cupella.own_library import _format_mod_seq
+
+    _, _, _, _, cv_bi, _, _ = engine._parse_modifications_ext(["Acetyl@N-term"])
+    _, _, _, _, cv_pn, _, _ = engine._parse_modifications_ext(["Acetyl@Protein-N-term"])
+    _, _, _, _, cv_cu_p, _, _ = engine._parse_modifications_ext(["Formyl@Protein-N-term:+27.994915"])
+    _, _, _, _, cv_cu_pep, _, _ = engine._parse_modifications_ext(["Acetyl@Peptide-N-term", "Formyl@Peptide-N-term:+27.994915"])
+    assert cv_bi == [(3, "", 42.010565)]
+    assert cv_pn == [(3, "", 42.010565)]
+    assert cv_cu_p == [(3, "", 27.994915)]
+    assert cv_cu_pep == [(1, "", 42.010565), (1, "", 27.994915)]
+
+    # _format_mod_seq formats site=3 protein N-term as leading N-term prefix
+    mm = np.zeros(8, dtype=np.float64)
+    mm[4] = 42.010565
+    mm[5] = 27.994915
+    assert _format_mod_seq("MPEPTIDEAK", np.array([0, -1]), np.array([4, 0]), mm, {4: 3}) == "(UniMod:1)MPEPTIDEAK"
+    assert _format_mod_seq("ADEFGHILK", np.array([0, -1]), np.array([5, 0]), mm, {5: 3}) == "(+27.994915)ADEFGHILK"
+
+    fa = tmp_path / "prot_nterm.fasta"
+    fa.write_text(
+        ">P1_MET_INTACT\nMPEPTIDEAKLTGMAFR\n"
+        ">P2_MET_CLEAVED\nMADEFGHILKVSLGPQATK\n",
+        encoding="utf-8",
+    )
+    names, seqs = cupella.library.read_fasta(fa)
+    for mod_spec in (cv_bi, cv_cu_p):
+        db = ext.build_digest_db(names, seqs, 7, 35, 0, 1, False, False, False, 2, True, True, 1, mod_spec, [])
+        all_rows = np.arange(db.n_peptidoforms(), dtype=np.int64)
+        sidx, _, dr, _, _, _, _, _, mtype = db.peptidoforms_at(all_rows)
+        t_mask = (dr == 0)
+        t_seqs = db.get_sequences(sidx[t_mask].tolist())
+        modded = {sq for sq, mt in zip(t_seqs, mtype[t_mask].tolist()) if any(int(c) == 4 for c in mt)}
+        assert "MPEPTIDEAK" in modded and "MADEFGHILK" in modded and "ADEFGHILK" in modded
+        assert "LTGMAFR" not in modded and "VSLGPQATK" not in modded
+
+    # Peptide-N-term (site=1) DOES admit internal tryptic peptides!
+    db_pep = ext.build_digest_db(names, seqs, 7, 35, 0, 1, False, False, False, 2, True, True, 1, [(1, "", 42.010565)], [])
+    all_r = np.arange(db_pep.n_peptidoforms(), dtype=np.int64)
+    sidx_p, _, dr_p, _, _, _, _, _, mtype_p = db_pep.peptidoforms_at(all_r)
+    t_m = (dr_p == 0)
+    modded_p = {sq for sq, mt in zip(db_pep.get_sequences(sidx_p[t_m].tolist()), mtype_p[t_m].tolist()) if any(int(c) == 4 for c in mt)}
+    assert "LTGMAFR" in modded_p and "VSLGPQATK" in modded_p
+
+

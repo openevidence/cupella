@@ -1002,46 +1002,112 @@ def pbx_differential_abundance(
                 avail = sorted(str(c) for c in pbx.obs.columns) if pbx is not None else []
                 raise ValueError(f"donor_col {donor_col!r} not found in .pbx obs (available: {avail})")
             donor_arr = pbx.obs[donor_col].to_numpy(dtype=object)
-        donor_to_idx: dict[str, list[int]] = {}
-        donor_to_grp: dict[str, str] = {}
-        donor_to_run: dict[str, str] = {}
+        by_dg: dict[tuple[str, str], list[int]] = {}
+        donor_runs: dict[str, set[str]] = {}
+        all_donors_set: set[str] = set()
         for ci in np.flatnonzero(mask_a | mask_b).tolist():
             dv = donor_arr[ci]
             if dv is None or (isinstance(dv, float) and math.isnan(dv)) or pd.isna(dv):
                 continue
             ds = str(dv)
             gs = str(lbl_str[ci])
-            if ds in donor_to_grp and donor_to_grp[ds] != gs:
-                raise ValueError(
-                    f"Donor {ds!r} spans multiple conditions ({donor_to_grp[ds]!r} vs {gs!r}); "
-                    "donor_col requires donors nested within a single condition."
-                )
-            donor_to_grp[ds] = gs
-            donor_to_idx.setdefault(ds, []).append(ci)
+            all_donors_set.add(ds)
+            by_dg.setdefault((ds, gs), []).append(ci)
             if run_vals is not None:
-                rs = str(run_vals[ci])
-                if ds in donor_to_run and donor_to_run[ds] != rs:
-                    raise ValueError(
-                        f"Donor {ds!r} spans multiple runs ({donor_to_run[ds]!r} vs {rs!r}) under within_run=True; "
-                        "pass within_run=False for cross-run donor pseudobulk."
-                    )
-                donor_to_run[ds] = rs
-        uniq_donors = sorted(donor_to_idx.keys())
-        pb_M = np.full((n_proteins, len(uniq_donors)), np.nan, dtype=np.float64)
-        for j, ds in enumerate(uniq_donors):
-            sub_m = M[:, donor_to_idx[ds]]
-            fin_j = np.isfinite(sub_m)
-            cnt_j = fin_j.sum(axis=1)
-            sum_j = np.where(fin_j, sub_m, 0.0).sum(axis=1)
-            np.divide(sum_j, cnt_j, out=pb_M[:, j], where=cnt_j > 0)
-        M = pb_M
-        pb_grps = np.asarray([donor_to_grp[ds] for ds in uniq_donors], dtype=object)
-        mask_a = pb_grps == ga
-        mask_b = pb_grps == gb
-        if run_vals is not None:
-            run_vals = np.asarray([donor_to_run[ds] for ds in uniq_donors], dtype=object)
+                donor_runs.setdefault(ds, set()).add(str(run_vals[ci]))
+        shared_donors = sorted(d for d in all_donors_set if (d, ga) in by_dg and (d, gb) in by_dg)
+        unshared_donors = sorted(d for d in all_donors_set if d not in set(shared_donors))
+        paired_donor_mode = False
+        if shared_donors and unshared_donors:
+            raise ValueError(
+                f"Mixed paired and unpaired donor design between {ga!r} and {gb!r}: "
+                f"{len(shared_donors)} donor(s) span multiple conditions ({shared_donors[:3]}) while "
+                f"{len(unshared_donors)} donor(s) appear in only one condition ({unshared_donors[:3]}). "
+                "All donors in the contrast must appear in both conditions (paired) or each be nested within a single condition (unpaired)."
+            )
+        elif len(shared_donors) == 1:
+            raise ValueError(
+                f"Donor {shared_donors[0]!r} spans multiple conditions ({ga!r} vs {gb!r}) with only 1 paired donor; "
+                "need >= 2 paired donors for a within-donor contrast."
+            )
+        elif len(shared_donors) >= 2:
+            # Strict within-donor paired contrast (all donors present in both A and B; cross-run paired donors allowed):
+            # per-(donor, group) nanmean pseudobulk -> paired differences d_i = x_{i,A} - x_{i,B} ->
+            # Smyth (2004) EB-moderated paired 1-sample t-test.
+            paired_donor_mode = True
+            n_pd = len(shared_donors)
+            pb_A = np.full((n_proteins, n_pd), np.nan, dtype=np.float64)
+            pb_B = np.full((n_proteins, n_pd), np.nan, dtype=np.float64)
+            for j, ds in enumerate(shared_donors):
+                for dst, grp_k in ((pb_A, ga), (pb_B, gb)):
+                    sub_m = M[:, by_dg[(ds, grp_k)]]
+                    fin_j = np.isfinite(sub_m)
+                    cnt_j = fin_j.sum(axis=1)
+                    sum_j = np.where(fin_j, sub_m, 0.0).sum(axis=1)
+                    np.divide(sum_j, cnt_j, out=dst[:, j], where=cnt_j > 0)
+            D_pair = pb_A - pb_B
+            fin_d = np.isfinite(D_pair)
+            n_pair = fin_d.sum(axis=1)
+            n_a_arr = n_pair.astype(np.int32)
+            n_b_arr = n_pair.astype(np.int32)
+            # Compute mean_a and mean_b strictly over the exact paired finite subset fin_d so mean_a - mean_b == log2_fc identically
+            np.divide(np.where(fin_d, pb_A, 0.0).sum(axis=1), n_pair, out=mean_a, where=n_pair > 0)
+            np.divide(np.where(fin_d, pb_B, 0.0).sum(axis=1), n_pair, out=mean_b, where=n_pair > 0)
+            tested = n_pair >= 2
+            sum_d = np.where(fin_d, D_pair, 0.0).sum(axis=1)
+            np.divide(sum_d, n_pair, out=log2_fc, where=tested)
+            md_col = np.where(tested, log2_fc, 0.0)[:, None]
+            ss_d = np.where(fin_d, (D_pair - md_col) ** 2, 0.0).sum(axis=1)
+            df_d = (n_pair - 1).astype(np.float64)
+            s2_d = np.full(n_proteins, np.nan, dtype=np.float64)
+            np.divide(ss_d, df_d, out=s2_d, where=tested)
+            d0, s0_2 = _fit_f_dist_smyth(s2_d[tested], df_d[tested])
+            if math.isinf(d0):
+                s2_post = np.where(tested, s0_2, np.nan)
+                df_tot = np.where(tested, math.inf, np.nan)
+            else:
+                s2_post = np.where(tested, (d0 * s0_2 + df_d * s2_d) / (d0 + df_d), np.nan)
+                df_tot = np.where(tested, df_d + d0, np.nan)
+            se_d = np.where(tested & (s2_post > 0.0), np.sqrt(s2_post / np.maximum(n_pair, 1)), np.nan)
+            ok_t = tested & np.isfinite(se_d) & (se_d > 0.0)
+            t_stat[ok_t] = log2_fc[ok_t] / se_d[ok_t]
+            df_out[ok_t] = df_tot[ok_t]
+            if math.isinf(d0):
+                p_vals[ok_t] = 2.0 * stats.norm.sf(np.abs(t_stat[ok_t]))
+            else:
+                p_vals[ok_t] = 2.0 * stats.t.sf(np.abs(t_stat[ok_t]), df=df_tot[ok_t])
+        else:
+            uniq_donors = sorted(all_donors_set)
+            if run_vals is not None:
+                for ds in uniq_donors:
+                    rset = sorted(donor_runs.get(ds, ()))
+                    if len(rset) > 1:
+                        raise ValueError(
+                            f"Donor {ds!r} spans multiple runs ({rset[0]!r} vs {rset[1]!r}) under within_run=True; "
+                            "pass within_run=False for cross-run donor pseudobulk."
+                        )
+            pb_M = np.full((n_proteins, len(uniq_donors)), np.nan, dtype=np.float64)
+            pb_grps_list: list[str] = []
+            for j, ds in enumerate(uniq_donors):
+                gs = ga if (ds, ga) in by_dg else gb
+                pb_grps_list.append(gs)
+                sub_m = M[:, by_dg[(ds, gs)]]
+                fin_j = np.isfinite(sub_m)
+                cnt_j = fin_j.sum(axis=1)
+                sum_j = np.where(fin_j, sub_m, 0.0).sum(axis=1)
+                np.divide(sum_j, cnt_j, out=pb_M[:, j], where=cnt_j > 0)
+            M = pb_M
+            pb_grps = np.asarray(pb_grps_list, dtype=object)
+            mask_a = pb_grps == ga
+            mask_b = pb_grps == gb
+            if run_vals is not None:
+                run_vals = np.asarray([next(iter(donor_runs[ds])) for ds in uniq_donors], dtype=object)
+    else:
+        paired_donor_mode = False
 
-    if within_run:
+    if paired_donor_mode:
+        pass
+    elif within_run:
         assert run_vals is not None
         uniq_runs = np.unique(run_vals[mask_a | mask_b])
         W_sum = np.zeros(n_proteins, dtype=np.float64)

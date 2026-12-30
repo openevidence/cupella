@@ -218,6 +218,7 @@ inline int64_t form_signature(const Peptidoform& f) noexcept {
 struct DigestDB {
     std::vector<char> seq_chars;
     std::vector<DigestFamily> families;
+    std::vector<uint8_t> family_is_prot_nterm;
     std::vector<FormKey> forms;
     std::vector<double> sorted_masses;
     static constexpr int MASS_BIN_LO = 400;
@@ -418,7 +419,7 @@ struct DigestWindow {
     int32_t pid;
     uint32_t offset;
     uint16_t length;
-    uint8_t missed, semi;
+    uint8_t missed, semi, prot_nterm;
 };
 
 // Once a partition has been read, its canonical windows and the chosen permutation
@@ -775,6 +776,7 @@ inline DigestDB build_digest_db(
         uint16_t len;
         uint8_t missed;
         uint8_t semi;
+        uint8_t prot_nterm;
     };
     std::vector<std::vector<std::vector<RawOcc>>> tl_shards(static_cast<size_t>(nt), std::vector<std::vector<RawOcc>>(N_SHARDS));
     const int32_t n_prots = static_cast<int32_t>(order.size());
@@ -846,7 +848,8 @@ inline DigestDB build_digest_db(
                                 if (keep_foreign) all.tally(h);
                                 return;
                             }
-                            parts[s].windows[out] = {pid, static_cast<uint32_t>(b), static_cast<uint16_t>(e - b), mc, semi};
+                            const uint8_t pnt = (b == 0 || (b == 1 && !seq.empty() && seq[0] == 'M')) ? 1 : 0;
+                            parts[s].windows[out] = {pid, static_cast<uint32_t>(b), static_cast<uint16_t>(e - b), mc, semi, pnt};
                             if (keep_foreign) all.insert(h);
                         };
                         detail::visit_windows(seq, min_len, max_len, max_missed, enzyme_code, cuts, emit);
@@ -885,7 +888,7 @@ inline DigestDB build_digest_db(
                     const auto seq = saved(w);
                     uint64_t h = detail::fnv1a_il(seq.data(), seq.size());
                     auto& dst = my[static_cast<size_t>((h >> 24) & (N_SHARDS - 1))];
-                    dst.push_back({h, w.pid, w.offset, w.length, w.missed, w.semi});
+                    dst.push_back({h, w.pid, w.offset, w.length, w.missed, w.semi, w.prot_nterm});
                 }
             }
         } else {
@@ -932,7 +935,8 @@ inline DigestDB build_digest_db(
                             return;
                         }
                         size_t sh = static_cast<size_t>((h >> 24) & (N_SHARDS - 1));
-                        my_shards[sh].push_back(RawOcc{h, pid, static_cast<uint32_t>(s0), static_cast<uint16_t>(len), mc, semi});
+                        const uint8_t pnt = (s0 == 0 || (s0 == 1 && !seq.empty() && seq[0] == 'M')) ? 1 : 0;
+                        my_shards[sh].push_back(RawOcc{h, pid, static_cast<uint32_t>(s0), static_cast<uint16_t>(len), mc, semi, pnt});
                     };
                     detail::visit_windows(seq, min_len, max_len, max_missed, enzyme_code, cuts, add_occ);
                     for (uint64_t h : my_foreign) forbidden_il.foreign.insert(h);
@@ -950,6 +954,7 @@ inline DigestDB build_digest_db(
             std::string il_seq;
             uint8_t missed = 255;
             uint8_t semi = 1;
+            uint8_t prot_nterm = 0;
             std::vector<int32_t> prots;
         };
         std::vector<std::vector<PepAcc>> shard_accs(N_SHARDS);
@@ -994,6 +999,7 @@ inline DigestDB build_digest_db(
                 pa.il_seq = normalize_il(svf);
                 pa.missed = first.missed;
                 pa.semi = first.semi;
+                pa.prot_nterm = first.prot_nterm;
                 pa.prots.push_back(first.pid);
                 size_t j = i + 1;
                 while (j < occs.size() && occs[j].hash == first.hash && occs[j].len == first.len) {
@@ -1002,6 +1008,7 @@ inline DigestDB build_digest_db(
                     std::string_view svj(sj.data() + occs[j].off, occs[j].len);
                     if (occs[j].semi < pa.semi) pa.semi = occs[j].semi;
                     if (occs[j].missed < pa.missed) pa.missed = occs[j].missed;
+                    pa.prot_nterm |= occs[j].prot_nterm;
                     if (svj < pa.raw_seq) {
                         pa.raw_seq = svj;
                         pa.pid = occs[j].pid;
@@ -1059,7 +1066,7 @@ inline DigestDB build_digest_db(
         for (int32_t old_id : pord) {
             auto& pa = accs[static_cast<size_t>(old_id)];
             const int32_t id = static_cast<int32_t>(slice.windows.size());
-            slice.windows.push_back({pa.pid, pa.offset, static_cast<uint16_t>(pa.raw_seq.size()), pa.missed, pa.semi});
+            slice.windows.push_back({pa.pid, pa.offset, static_cast<uint16_t>(pa.raw_seq.size()), pa.missed, pa.semi, pa.prot_nterm});
             db.target_peps_il.push_back(std::move(pa.il_seq));
             target_hashes.push_back(pa.il_hash);
             for (int32_t pr : pa.prots) {
@@ -1102,11 +1109,11 @@ inline DigestDB build_digest_db(
     std::vector<uint32_t> pf_counts(static_cast<size_t>(n_u), 0);
     std::vector<double> base_masses(static_cast<size_t>(n_u), 0.0);
 
-    auto collect_sites = [&](std::string_view s, int8_t* spos, uint8_t* stype) -> size_t {
+    auto collect_sites = [&](std::string_view s, bool is_prot_nterm, int8_t* spos, uint8_t* stype) -> size_t {
         size_t ns = 0;
         const size_t slen = std::min<size_t>(s.size(), 120);
         for (const auto& cv : cvar) {
-            if (cv.site == 1 && slen > 0 && ns < 256) {
+            if ((cv.site == 1 || (cv.site == 3 && is_prot_nterm)) && slen > 0 && ns < 256) {
                 if (cv.res_mask[static_cast<unsigned char>(s[0])] || cv.res_mask[0]) {
                     spos[ns] = 0; stype[ns] = cv.code; ++ns;
                 }
@@ -1135,13 +1142,13 @@ inline DigestDB build_digest_db(
     // shuffled sequence shows. With `displaced_decoys` each decoy also has the forms of the second: the sequence and the sites
     // of the target, and the modification at a mass that no modification has. The better of the two competes.
     // `displaced`: number of the decoy whose displaced forms are meant (0: all forms of the sequence itself).
-    auto count_forms = [&](std::string_view s, double base_m, int displaced) -> uint32_t {
+    auto count_forms = [&](std::string_view s, bool is_prot_nterm, double base_m, int displaced) -> uint32_t {
         if (base_m < 400.0 || base_m > 6000.0) return 0;
         uint32_t cnt = displaced > 0 ? 0 : 1;
         if (!has_var) return cnt;
         int8_t spos[256];
         uint8_t stype[256];
-        size_t ns = collect_sites(s, spos, stype);
+        size_t ns = collect_sites(s, is_prot_nterm, spos, stype);
         if (displaced > 0) for (size_t i = 0; i < ns; ++i) stype[i] = displaced_code(stype[i], displaced);
         for (size_t i = 0; i < ns; ++i) {
             double m1 = base_m + db.var_mod_mass[stype[i]];
@@ -1162,7 +1169,7 @@ inline DigestDB build_digest_db(
     bool fix_nterm_decoy = false;
     bool fix_cterm_decoy = false;
     for (const auto& cv : cvar) {
-        if (cv.site == 1 && !cv.res_mask[0]) fix_nterm_decoy = true;
+        if ((cv.site == 1 || cv.site == 3) && !cv.res_mask[0]) fix_nterm_decoy = true;
         if (cv.site == 2 && !cv.res_mask[0]) fix_cterm_decoy = true;
     }
 #ifdef _OPENMP
@@ -1189,12 +1196,13 @@ inline DigestDB build_digest_db(
             double bm = compute_neutral_mass(seq, aa) + db.static_nterm_mass + db.static_cterm_mass;
             base_masses[static_cast<size_t>(new_id)] = bm;
             // Exact sum over target and every decoy so allocation never overflows or leaves phantom records
-            size_t cnt_sum = count_forms(seq, bm, 0);
+            const bool pnt = (slice.windows[static_cast<size_t>(new_id)].prot_nterm != 0);
+            size_t cnt_sum = count_forms(seq, pnt, bm, 0);
             const size_t slen = seq.size();
             const char* dec_base = decoy;
             for (int k = 0; k < n_decoys_per_target; ++k) {
-                cnt_sum += count_forms(std::string_view(dec_base + static_cast<size_t>(k) * slen, slen), bm, 0);
-                if (displaced_decoys) cnt_sum += count_forms(seq, bm, k + 1);
+                cnt_sum += count_forms(std::string_view(dec_base + static_cast<size_t>(k) * slen, slen), pnt, bm, 0);
+                if (displaced_decoys) cnt_sum += count_forms(seq, pnt, bm, k + 1);
             }
             pf_counts[static_cast<size_t>(new_id)] = cnt_sum;
         }
@@ -1212,6 +1220,7 @@ inline DigestDB build_digest_db(
     // Assign consecutive pair and sequence ids in canonical peptide order.
     // Rejected permutations have no id. Their bytes are never referenced.
     db.families.reserve(n_uniq);
+    db.family_is_prot_nterm.reserve(n_uniq);
     std::vector<size_t> pf_offs;
     pf_offs.reserve(n_uniq);
     size_t cur_pf = 0;
@@ -1220,6 +1229,7 @@ inline DigestDB build_digest_db(
         if (!pair_ok[i]) continue;
         const auto& pa = targets[i];
         db.families.push_back(DigestFamily{byte_offset[i], id, pa.length, pa.missed, pa.semi});
+        db.family_is_prot_nterm.push_back(pa.prot_nterm);
         pf_offs.push_back(cur_pf);
         cur_pf += pf_counts[i];
     }
@@ -1241,14 +1251,14 @@ inline DigestDB build_digest_db(
     const size_t repeat = (has_var || displaced_decoys) ? 1 : group_sz;
     const size_t n_sort = cur_pf / repeat;
     std::vector<Entry> entries(n_sort);
-    auto emit_into = [&](int32_t slot, std::string_view s, double base_m, int shift, size_t& wp) {
+    auto emit_into = [&](int32_t slot, std::string_view s, bool is_prot_nterm, double base_m, int shift, size_t& wp) {
         if (base_m < 400.0 || base_m > 6000.0) return;
         Entry pf{base_m, FormKey{slot}};
         if (shift == 0) entries[wp++] = pf;
         if (!has_var) return;
         int8_t spos[256];
         uint8_t stype[256];
-        const size_t ns = collect_sites(s, spos, stype);
+        const size_t ns = collect_sites(s, is_prot_nterm, spos, stype);
         if (shift) for (size_t i = 0; i < ns; ++i) stype[i] = displaced_code(stype[i], shift);
         for (size_t i = 0; i < ns; ++i) {
             Entry p1 = pf;
@@ -1280,11 +1290,12 @@ inline DigestDB build_digest_db(
         const auto& f = db.families[i];
         const double base = base_masses[static_cast<size_t>(f.original)];
         size_t wp = pf_offs[i] / repeat;
+        const bool pnt = (db.family_is_prot_nterm[i] != 0);
         for (size_t j = 0; j < group_sz; j += repeat) {
             int32_t seq_idx = static_cast<int32_t>(i * group_sz + j);
-            emit_into(seq_idx, db.seq_view(seq_idx), base, 0, wp);
+            emit_into(seq_idx, db.seq_view(seq_idx), pnt, base, 0, wp);
             if (displaced_decoys && j != 0)
-                emit_into(seq_idx, db.seq_view(static_cast<int32_t>(i * group_sz)), base, static_cast<int>(j), wp);
+                emit_into(seq_idx, db.seq_view(static_cast<int32_t>(i * group_sz)), pnt, base, static_cast<int>(j), wp);
         }
     }
     std::vector<size_t>().swap(pf_offs);

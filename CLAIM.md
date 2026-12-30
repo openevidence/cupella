@@ -1,17 +1,22 @@
-# CUPELLA `0.19.0` Release Claim & Provenance
+# CUPELLA `0.20.1` Release Claim & Provenance
 
-- **Base Release:** `openevidence/cupella` `v0.18.0` (`aa0b8ec7f3d9b147e4ac527968e9f8f5a59807c5`, `src_sha256 = 74abcb0c4da149492fe3ff8eb33a95418ef9d8d5cc6936d360310b3d1a9787dc`)
-- **Frozen `HEAD:src`:** `536a21d296333a3502ed89d2f1a3ad347f980505` (`56` files under `src/`: `23` Python modules, `33` C++20 `_core` headers/sources)
-- **Frozen `src_sha256`:** `75bc273857e80e49e79332c2f7170cbd20640ebbbf4c528598f275a4bb2c3f1b`
-- **Zero-Regression Core Parity (Paired `v0.18.0` vs `v0.19.0` on exact locked trees):**
-  - `dia_entrap_ecoli_sanity` (`AIF_Ecoli_01.mzML + ecoli_entrap.fasta`): **`13,204 == 13,204`** 1% precursors, **`1,601 == 1,601`** 1% protein groups.
-  - `dda_entrap_ecoli_sanity` (`pxd028735_dda_ecoli_01.mzML + ecoli_entrap_foreign.fasta`): **`46,316 == 46,316`** 1% PSMs.
-- **Verified Workflow & Production-Scale Capabilities (`0.19.0`):**
-  - **60-vCPU 500-run Cohort Quantification (`60 vCPU`):** `delayed_normalize_runs` (`10,000 × 500`) `0.158 s`, `maxlfq_rollup_matrix` (`10,000` proteins / `40,000` precursors × `500` runs) `0.054 s`, `interference_weighted_precursor_quant_batch` (`100,000 × 500 × 6`) `2.339 s` -> **`2.551 s` total** (`< 30 s` bar) with exact `0.0`-ULP `1t == 8t == 60t` determinism.
-  - **Native `.mzML.gz` & HUPO-PSI MS-Numpress Parity (`AIF_Ecoli_01.mzML`):** `lossless_mzml_gz` exact `13,204 == 13,204` precursors / `1,601 == 1,601` PGs (`8t == 60t` exact match); zlib+Numpress Linear+Slof `.mzML.gz` (`1449.2 MB -> 165.8 MB`, `8.7x` smaller) `13,182` precursors (`0.17%` diff) / `1,585` PGs (`1.00%` diff).
-  - **Library-Free DIA `--mod Oxidation@M --mod Acetyl@N-term` (`LFQ_Astral_DIA_15min_50ng_Human_01.mzML + human_entrap_foreign.fasta`):** `97,277` total 1% precursors (`8` entrapments), **`954` real human `(UniMod:1)` N-terminally acetylated precursors (`0` entrapments)**.
-  - **Real `.pbx` Canaries & 5-Class Nulls + Multi-Donor Pseudobulk Null (Paired Same-Host `v0.18.0` vs `v0.19.0`):**
-    - `PXD020586.pbx` (`3,659 × 3,309`): `0.0`-ULP bit-exact vs `pbx_reader_reference.py`, `read_s = 0.1836 s` (`v0.18.0`: `0.1898 s`), `norm_s = 0.4633 s` (`v0.18.0`: `20.3344 s`, `43.9x` faster), `da_s = 0.3745 s` (`v0.18.0`: `0.3740 s`).
-    - `PXD086832.pbx` (`1,632 × 480`): `0.0`-ULP bit-exact vs `pbx_reader_reference.py`, `read_s = 0.0144 s` (`v0.18.0`: `0.0152 s`), `norm_s = 0.0253 s` (`v0.18.0`: `1.6708 s`, `66.0x` faster), `da_s = 0.0079 s` (`v0.18.0`: `0.0066 s`).
-    - `0` false calls across all 5 canonical null classes (`depth10x`, `perm`, `role_swap`, `noise` at 4 sizes incl. `n_samples=96`, `hetero_4v40`); multi-donor null (`4` donors/arm × `30` cells/donor) `325` cell-level FPs -> **`0` @ 1% FDR / `0` @ 5% FDR** with `donor_col` pseudobulk.
-- **Full Verification Gate:** `593 / 593` `pytest -W error`, `593 / 593` Clang 19 ASan+UBSan+`float-cast-overflow`+`OMP_STACKSIZE=512K` (`0` sanitizer logs across 6 shards, including hostile `< 500 B` MS-Numpress Linear overflow & truncated `.mzML.gz` suites), `5/5` compilers `-Wall -Wextra -Werror`, `135/135` NumPy `1.26.4` `-W error`, PEP 639 `build=0` + `twine --strict=0`, `0555` read-only zero-optional-dep wheel `27/27` pass.
+- **Base Release:** `openevidence/cupella` `v0.19.0` (`7f66ca68242afe0036fa1f87a76934a635dcc920`, `src_sha256 = 75bc273857e80e49e79332c2f7170cbd20640ebbbf4c528598f275a4bb2c3f1b`)
+- **Frozen `HEAD:src`:** `65dd1fa6946b5f06aa4b2f010d64001e66df5504` (`56` files under `src/`: `23` Python modules, `33` C++20 `_core` headers/sources)
+- **Frozen `src_sha256`:** `f4ac8c1e6a7fe7be70e2e7a919e692dddf810459d77293306ad255a2269d9f69`
+- **Zero-Drift Core Parity (Paired `v0.19.0` vs `v0.20.1` on exact locked trees, 60-vCPU Spot):**
+  - *E. coli* DIA (`AIF_Ecoli_01.mzML + ecoli_entrap.fasta`): **`13,204 == 13,204`** 1% precursors, **`1,601 == 1,601`** 1% protein groups, **`28 == 28`** entrapments.
+  - *E. coli* DDA (`pxd028735_dda_ecoli_01.mzML + ecoli_entrap_foreign.fasta`): **`46,316 == 46,316`** 1% PSMs, **`1,490 == 1,490`** 1% protein groups, **`545 == 545`** entrapments.
+  - Human HeLa Astral DIA (`LFQ_Astral_DIA_15min_50ng_Human_01.mzML + human_entrap_foreign.fasta`, 60 threads): **`97,066 == 97,066`** 1% precursors, **`7,088 == 7,088`** 1% protein groups, **`775 == 775`** entrapments.
+  - Panbiota `.pbx` canaries (`60` threads): `PXD020586.pbx` **`415 == 415`** 1% DA proteins (`0.0` ref diff, `norm_s = 0.437 s`, `da_s = 0.3677 s`), `PXD086832.pbx` **`11 == 11`** 1% DA proteins (`0.0` ref diff, `norm_s = 0.0196 s`, `da_s = 0.0070 s`), `10,000 × 500` cohort `delayed_normalize_runs` `0.587 s` with `0.0` `1t == 60t` diff.
+- **Verified Surgical Bugfixes (`0.20.1`):**
+  - **Live DDA DIA-NN / MSstats Export (`pxd028735_dda_ecoli_01.mzML`):** `46,316` target PSMs collapsed to **`13,651`** unique `(Run, Precursor.Id)` rows (`0` duplicates), **`13,630`** non-zero MS1 `Precursor.Quantity` and `msstats.csv` `Intensity` rows, strict `(run, mod_sequence, charge)` join with `0.0` unmodified-to-modified bleed, canonical FASTA `GN=` gene names (strictly blank `""` when `GN=` is absent), explicit library `Genes` preserved in library-only DIA, and blank uncomputed `PEP`.
+  - **Strict PSM-Level Official `mzIdentML1.2.0.xsd` Export:** `export_mzidentml` preserves all **`46,316 / 46,316`** *E. coli* DDA PSMs (zero collapsing) and validates with **`0` errors** under both `xmlschema` and `lxml.etree.XMLSchema` on real *E. coli* DDA (`46,316` SIIs), real *E. coli* DIA (`13,204` precursors), synthetic multi-run DDA/DIA, and 0-hit `CupellaResult` (`Pep_0` + `SII_0_1` inside `SIR_0`).
+  - **Strict Paired Within-Donor `donor_col=` (`pbx_differential_abundance`):** Smyth (2004) EB-moderated 1-sample paired `t`-test strictly when all contrast donors appear in both conditions (`n_donors >= 2`); **`0` FPs** at 1% and 5% FDR under `±3 log2` donor offsets with cross-run paired donors and missing values (`max |mean_a - mean_b - log2_fc| = 7.1e-15`, exact `0.0` role-swap antisymmetry); raises explicit `ValueError` on mixed paired+unpaired designs or `< 2` paired donors.
+  - **Consistent Protein-N-Term Site (`@Protein-N-term` `site=3` vs `@Peptide-N-term` `site=1`):** Real 15-min Human HeLa Astral DIA (`--mod Oxidation@M --mod Acetyl@N-term`, 60 threads): **`97,979`** total 1% precursors, **`716`** true protein-N-term (`pos 1` / `pos 2` post-Met) `(UniMod:1)` precursors at **`0` entrapments** under 100% symmetric target-decoy competition.
+  - **Clean 5/5 Compiler Matrix (`-O3 -Wall -Wextra -Werror`, `0` `-Wno-*`):** `g++-14` (14.2.0) `-fopenmp`, `g++-13` (13.3.0), `clang++-19` (19.1.7) `-fopenmp`, no-OpenMP, and `-U__unix__` all exit `0`.
+- **Mandatory 5-Class Null Suite (All 5/5 Clean):**
+  - `C1` Depth-scaling null (`1x` & `10x` intensity): **`0` / `0` FPs**.
+  - `C2` Thread & FASTA-order invariance (*E. coli* DDA): `1t = 46,316`, `60t = 46,316`, shuffled FASTA `= 46,316` (**`0` diff**).
+  - `C3` 5-seed decoy stability (*E. coli* DDA): counts `[46316, 46556, 46591, 46501, 46380]`, mean flip share **`0.0659`** (identical to `v0.19.0` `0.0659`).
+  - `C4` Wrong-species null (*E. coli* DDA vs *Pyrococcus* FASTA with `Oxidation@M + Acetyl@N-term`): **`0` PSM FPs, `0` PG FPs**; paired multi-donor role-swap max abs diff **`0.0`**.
+  - `C5` Structureless noise (`50 / 200 / 1,000` spectra): **`0` / `0` / `0` FPs**.

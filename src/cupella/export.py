@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -157,20 +158,128 @@ def _target_psms(result: Any, max_q: float | None = None) -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
-def _protein_meta_fields(pg: str) -> tuple[str, str, str, str]:
-    """Derive DIA-NN Protein.Ids, Protein.Names, Genes, First.Protein.Description from accession string."""
+def _protein_meta_fields(
+    pg: str,
+    gene_map: dict[str, str] | None = None,
+    desc_map: dict[str, str] | None = None,
+) -> tuple[str, str, str, str]:
+    """Derive DIA-NN Protein.Ids, Protein.Names, Genes (from canonical FASTA GN= or explicit library Genes), and First.Protein.Description."""
     ids = str(pg)
     first = ids.split(";")[0] if ids else ""
     parts = first.split("|")
     if len(parts) >= 3:
         acc = parts[1]
         entry_name = parts[2]
-        gene = entry_name.split("_")[0]
     else:
         acc = first
         entry_name = first
-        gene = first.split("_")[0]
-    return ids, entry_name, gene, acc
+    gm = gene_map or {}
+    dm = desc_map or {}
+    gene = gm.get(ids) or gm.get(first) or gm.get(acc) or ""
+    desc = dm.get(ids) or dm.get(first) or dm.get(acc) or acc
+    return ids, entry_name, gene, desc
+
+
+def _resolve_protein_meta_maps(result: Any, df: pd.DataFrame) -> tuple[dict[str, str] | None, dict[str, str] | None]:
+    """Return (gene_map, desc_map): canonical FASTA GN= when FASTA metadata is present; explicit library Genes when absent."""
+    diag = result.diagnostics if isinstance(getattr(result, "diagnostics", None), dict) else {}
+    has_fasta_meta = ("fasta" in diag) or ("protein_genes" in diag)
+    gene_map: dict[str, str] | None = diag.get("protein_genes") if isinstance(diag.get("protein_genes"), dict) else None
+    desc_map: dict[str, str] | None = diag.get("protein_descriptions") if isinstance(diag.get("protein_descriptions"), dict) else None
+    if not has_fasta_meta:
+        lib_obj = getattr(result, "own_library", None)
+        lib_gm = getattr(lib_obj, "protein_genes", None) if lib_obj is not None else None
+        if isinstance(lib_gm, dict) and lib_gm:
+            gene_map = lib_gm
+        elif not df.empty:
+            g_col = "Genes" if "Genes" in df.columns else ("genes" if "genes" in df.columns else None)
+            p_col = "protein_group" if "protein_group" in df.columns else ("proteins" if "proteins" in df.columns else None)
+            if g_col is not None and p_col is not None:
+                inferred: dict[str, str] = {}
+                for pv, gv in zip(df[p_col].tolist(), df[g_col].tolist()):
+                    if pd.notna(pv) and pd.notna(gv):
+                        ps = str(pv).strip()
+                        gs = str(gv).strip()
+                        if ps and gs and gs.lower() not in ("nan", "none"):
+                            inferred.setdefault(ps, gs)
+                            first = ps.split(";")[0]
+                            inferred.setdefault(first, gs)
+                            pp = first.split("|")
+                            if len(pp) >= 3 and pp[1]:
+                                inferred.setdefault(pp[1], gs)
+                if inferred:
+                    gene_map = inferred
+    return gene_map, desc_map
+
+
+def _collapse_and_quantify_rows(result: Any, df: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray]:
+    """For DDA export_diann/export_msstats, collapse duplicate (Run, Precursor.Id) rows and join exact MS1 precursor amounts."""
+    if df.empty:
+        return df, np.zeros(0, dtype=np.float64)
+    raw_qty = _compute_row_precursor_qty(df)
+    is_dda = (getattr(result, "mode", "") != "dia")
+    if not is_dda:
+        return df, raw_qty
+
+    prec_df = getattr(result, "precursors", None)
+    amt_by_mod: dict[tuple[str, str, int], float] = {}
+    amt_by_seq: dict[tuple[str, str, int], float] = {}
+    has_prec_mod = bool(prec_df is not None and not prec_df.empty and "mod_sequence" in prec_df.columns)
+    if prec_df is not None and not prec_df.empty and "amount" in prec_df.columns:
+        for _, prow in prec_df.iterrows():
+            val = float(prow["amount"]) if pd.notna(prow["amount"]) else 0.0
+            if not (np.isfinite(val) and val > 0.0):
+                continue
+            rid = str(prow["run_id"]) if "run_id" in prec_df.columns else "run_0"
+            z_p = int(prow["charge"]) if "charge" in prec_df.columns and pd.notna(prow["charge"]) else 2
+            sq = str(prow["sequence"]) if "sequence" in prec_df.columns else ""
+            if has_prec_mod:
+                ms = str(prow["mod_sequence"])
+                k_m = (rid, ms, z_p)
+                if val > amt_by_mod.get(k_m, 0.0):
+                    amt_by_mod[k_m] = val
+            else:
+                k_s = (rid, sq, z_p)
+                if val > amt_by_seq.get(k_s, 0.0):
+                    amt_by_seq[k_s] = val
+
+    n = len(df)
+    runs = df["run_id"].astype(str).tolist() if "run_id" in df.columns else ["run_0"] * n
+    seqs = df["sequence"].astype(str).tolist() if "sequence" in df.columns else [""] * n
+    mseqs = df["mod_sequence"].astype(str).tolist() if "mod_sequence" in df.columns else seqs
+    charges = pd.to_numeric(df["charge"], errors="coerce").fillna(2).astype(int).tolist() if "charge" in df.columns else [2] * n
+    pa_col = (
+        pd.to_numeric(df["precursor_amount"], errors="coerce").to_numpy(dtype=np.float64)
+        if "precursor_amount" in df.columns
+        else np.zeros(n, dtype=np.float64)
+    )
+    use_mod_key = bool(has_prec_mod and "mod_sequence" in df.columns)
+    qty = np.zeros(n, dtype=np.float64)
+    for i in range(n):
+        if use_mod_key:
+            # Strict (run, mod_sequence, charge) join: never fall back to unmodified amt_by_seq!
+            v = amt_by_mod.get((runs[i], mseqs[i], charges[i]), 0.0)
+        else:
+            v = amt_by_seq.get((runs[i], seqs[i], charges[i]), 0.0)
+        if not (v > 0.0) and np.isfinite(pa_col[i]) and pa_col[i] > 0.0:
+            v = float(pa_col[i])
+        if not (v > 0.0) and np.isfinite(raw_qty[i]) and raw_qty[i] > 0.0:
+            v = float(raw_qty[i])
+        qty[i] = v
+
+    scores = pd.to_numeric(df["score"], errors="coerce").fillna(-1e18).to_numpy(dtype=np.float64) if "score" in df.columns else np.zeros(n)
+    qvals = pd.to_numeric(df["spectrum_q"], errors="coerce").fillna(1.0).to_numpy(dtype=np.float64) if "spectrum_q" in df.columns else np.zeros(n)
+    best_idx: dict[tuple[str, str], int] = {}
+    for i in range(n):
+        key = (runs[i], f"{mseqs[i]}{charges[i]}")
+        prev = best_idx.get(key)
+        if prev is None:
+            best_idx[key] = i
+        else:
+            if (qty[i] > 0.0, scores[i], -qvals[i]) > (qty[prev] > 0.0, scores[prev], -qvals[prev]):
+                best_idx[key] = i
+    keep = sorted(best_idx.values())
+    return df.iloc[keep].reset_index(drop=True), qty[keep]
 
 
 def _linear_from_log2(arr: np.ndarray) -> np.ndarray:
@@ -199,7 +308,9 @@ def export_diann(result: Any, output_dir: str | Path, *, max_q: float | None = N
     """Export DIA-NN 2.0-compatible report.tsv (and report.parquet if pyarrow installed), pg_matrix, and pr_matrix."""
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
-    df = _target_psms(result, max_q=max_q)
+    df_raw = _target_psms(result, max_q=max_q)
+    df, collapsed_qty = _collapse_and_quantify_rows(result, df_raw)
+    gene_map, desc_map = _resolve_protein_meta_maps(result, df)
 
     run_file_map: dict[str, str] = {}
     if result.run_metadata is not None and not result.run_metadata.empty and "file" in result.run_metadata.columns:
@@ -236,7 +347,7 @@ def export_diann(result: Any, output_dir: str | Path, *, max_q: float | None = N
             else (df["proteins"].astype(str).tolist() if "proteins" in df.columns else [""] * n)
         )
         prots_s = df["proteins"].astype(str).tolist() if "proteins" in df.columns else pg_s
-        meta_rows = [_protein_meta_fields(pg) for pg in pg_s]
+        meta_rows = [_protein_meta_fields(pg, gene_map, desc_map) for pg in pg_s]
         p_ids = [m[0] for m in meta_rows]
         p_names = [m[1] for m in meta_rows]
         genes = [m[2] for m in meta_rows]
@@ -255,7 +366,7 @@ def export_diann(result: Any, output_dir: str | Path, *, max_q: float | None = N
         pg_q_glob = pd.to_numeric(df["protein_q"], errors="coerce").to_numpy(dtype=np.float64) if "protein_q" in df.columns else q_glob
         pg_q_run = pd.to_numeric(df["run_protein_q"], errors="coerce").to_numpy(dtype=np.float64) if "run_protein_q" in df.columns else pg_q_glob
 
-        raw_qty = _compute_row_precursor_qty(df)
+        raw_qty = collapsed_qty
         norm_qty = np.array(
             [q / (2.0 ** float(shifts_diag.get(r, 0.0))) if np.isfinite(q) else np.nan for q, r in zip(raw_qty.tolist(), run_s)],
             dtype=np.float64,
@@ -272,7 +383,7 @@ def export_diann(result: Any, output_dir: str | Path, *, max_q: float | None = N
             if "mobility" in df.columns
             else np.zeros(n, dtype=np.float64)
         )
-        pep_v = pd.to_numeric(df["pep"], errors="coerce").to_numpy(dtype=np.float64) if "pep" in df.columns else q_run
+        pep_v = pd.to_numeric(df["pep"], errors="coerce").to_numpy(dtype=np.float64) if "pep" in df.columns else np.full(n, np.nan, dtype=np.float64)
         ptm_q = pd.to_numeric(df["ptm_q"], errors="coerce").to_numpy(dtype=np.float64) if "ptm_q" in df.columns else np.zeros(n, dtype=np.float64)
         ptm_sc = pd.to_numeric(df["site_prob"], errors="coerce").to_numpy(dtype=np.float64) if "site_prob" in df.columns else np.zeros(n, dtype=np.float64)
 
@@ -321,7 +432,7 @@ def export_diann(result: Any, output_dir: str | Path, *, max_q: float | None = N
     run_cols = [str(c) for c in pm.columns] if (pm is not None and len(pm.columns) > 0) else []
     if pm is not None and not pm.empty:
         pg_idx_s = [str(x) for x in pm.index]
-        m_pg = [_protein_meta_fields(x) for x in pg_idx_s]
+        m_pg = [_protein_meta_fields(x, gene_map, desc_map) for x in pg_idx_s]
         pg_lin_df = pd.DataFrame(_linear_from_log2(pm.to_numpy(dtype=np.float64, copy=False)), columns=run_cols)
         pg_mat = pd.concat(
             [
@@ -389,7 +500,8 @@ def export_msstats(result: Any, output_dir: str | Path, *, max_q: float | None =
     """Export exact 10-column MSstats input CSV (msstats.csv)."""
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
-    df = _target_psms(result, max_q=max_q)
+    df_raw = _target_psms(result, max_q=max_q)
+    df, collapsed_qty = _collapse_and_quantify_rows(result, df_raw)
 
     cond_map: dict[str, str] = {}
     rep_map: dict[str, str] = {}
@@ -418,7 +530,7 @@ def export_msstats(result: Any, output_dir: str | Path, *, max_q: float | None =
             else (df["sequence"].astype(str).tolist() if "sequence" in df.columns else [""] * n)
         )
         charges = pd.to_numeric(df["charge"], errors="coerce").fillna(2).astype(int).tolist() if "charge" in df.columns else [2] * n
-        qty = _compute_row_precursor_qty(df)
+        qty = collapsed_qty
         ms_df = pd.DataFrame(
             {
                 "ProteinName": prots,
@@ -439,13 +551,121 @@ def export_msstats(result: Any, output_dir: str | Path, *, max_q: float | None =
     return p_csv
 
 
+_UNIMOD_META: dict[str, tuple[float, str]] = {
+    "1": (42.010565, "Acetyl"),
+    "4": (57.021464, "Carbamidomethyl"),
+    "7": (0.984016, "Deamidated"),
+    "21": (79.966331, "Phospho"),
+    "27": (-18.010565, "Glu->pyro-Glu"),
+    "28": (-17.026549, "Gln->pyro-Glu"),
+    "34": (14.015650, "Methyl"),
+    "35": (15.994915, "Oxidation"),
+    "121": (114.042927, "GG"),
+    "737": (229.162932, "TMT6plex"),
+    "2016": (304.207146, "TMTpro"),
+}
+
+_SHORT_MOD_META: dict[str, tuple[str, float, str]] = {
+    "ox": ("35", 15.994915, "Oxidation"),
+    "ph": ("21", 79.966331, "Phospho"),
+    "cam": ("4", 57.021464, "Carbamidomethyl"),
+    "ac": ("1", 42.010565, "Acetyl"),
+}
+
+_UNMOD_AA_MASS: dict[str, float] = {
+    "G": 57.02146372057, "A": 71.03711378471, "S": 87.03202840427,
+    "P": 97.05276384885, "V": 99.06841391299, "T": 101.04767846841,
+    "C": 103.00918478471, "I": 113.08406397713, "L": 113.08406397713,
+    "N": 114.04292744114, "D": 115.02694302383, "Q": 128.05857750528,
+    "K": 128.09496301400, "E": 129.04259308797, "M": 131.04048491299,
+    "H": 137.05891185750, "F": 147.06841391299, "R": 156.10111102360,
+    "Y": 163.06332853255, "W": 186.07931294986,
+}
+
+
+def _parse_mzid_modifications(seq: str, mod_seq: str) -> list[tuple[int, float, str | None, str]]:
+    """Parse (location, mass_delta, unimod_id_or_None, name) tuples from CUPELLA/UniMod modified sequence."""
+    if not mod_seq or mod_seq == seq:
+        return []
+    mods: list[tuple[int, float, str | None, str]] = []
+    pos = 0
+    i = 0
+    n = len(mod_seq)
+    while i < n:
+        ch = mod_seq[i]
+        if ch in "([":
+            close = ")" if ch == "(" else "]"
+            j = mod_seq.find(close, i + 1)
+            if j < 0:
+                break
+            tok = mod_seq[i + 1:j].strip()
+            m_um = re.match(r"(?i)unimod:(\d+)$", tok)
+            if m_um:
+                uid = m_um.group(1)
+                dm, nm = _UNIMOD_META.get(uid, (0.0, f"UniMod:{uid}"))
+                mods.append((pos, dm, uid, nm))
+            elif tok.lower() in _SHORT_MOD_META:
+                uid, dm, nm = _SHORT_MOD_META[tok.lower()]
+                mods.append((pos, dm, uid, nm))
+            else:
+                try:
+                    dm = float(tok)
+                    mods.append((pos, dm, None, tok))
+                except ValueError:
+                    pass
+            i = j + 1
+        elif ch.isalpha():
+            pos += 1
+            i += 1
+        else:
+            i += 1
+    return mods
+
+
+def _row_mz_for_mzid(row: Any, cols: Any, seq: str, mods: list[tuple[int, float, str | None, str]], z: int) -> tuple[float, float]:
+    """Return (experimental_mz, calculated_mz) guaranteed finite and > 0 for every mzIdentML SII row."""
+    z_pos = max(1, int(z))
+    calc_neut = sum(_UNMOD_AA_MASS.get(c, 0.0) for c in seq) + 18.01056468403 + sum(m[1] for m in mods)
+    calc_mz = (calc_neut + z_pos * 1.007276466621) / z_pos
+    if "calc_mass" in cols and pd.notna(row["calc_mass"]):
+        cm = float(row["calc_mass"])
+        if np.isfinite(cm) and cm > 0.0:
+            calc_mz = (cm + z_pos * 1.007276466621) / z_pos
+    exp_mz = calc_mz
+    for cand in ("prec_mz", "precursor_mz", "exp_mz", "mz"):
+        if cand in cols and pd.notna(row[cand]):
+            v = float(row[cand])
+            if np.isfinite(v) and v > 0.0:
+                exp_mz = v
+                break
+    return exp_mz, calc_mz
+
+
 def export_mzidentml(result: Any, output_dir: str | Path, *, max_q: float | None = None) -> Path:
-    """Export schema-consistent HUPO-PSI mzIdentML 1.2 XML (results.mzid)."""
+    """Export strictly XSD-valid, strictly PSM-level HUPO-PSI mzIdentML 1.2.0 XML (results.mzid)."""
     from . import __version__
 
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
+    # Strictly PSM-level: NEVER collapse repeated DDA PSMs in mzIdentML!
     df = _target_psms(result, max_q=max_q)
+
+    run_file_map: dict[str, str] = {}
+    if result.run_metadata is not None and not result.run_metadata.empty and "file" in result.run_metadata.columns:
+        for rid, rrow in result.run_metadata.iterrows():
+            run_file_map[str(rid)] = str(rrow["file"])
+
+    run_ids_ordered: list[str] = []
+    if not df.empty and "run_id" in df.columns:
+        for rid in df["run_id"].astype(str).tolist():
+            if rid not in run_ids_ordered:
+                run_ids_ordered.append(rid)
+    for rid in run_file_map:
+        if rid not in run_ids_ordered:
+            run_ids_ordered.append(rid)
+    if not run_ids_ordered:
+        run_ids_ordered = ["run_0"]
+    sd_id_by_run: dict[str, str] = {rid: f"SD_{i}" for i, rid in enumerate(run_ids_ordered, 1)}
 
     ns = "http://psidev.info/psi/pi/mzIdentML/1.2"
     root = ET.Element(
@@ -469,9 +689,9 @@ def export_mzidentml(result: Any, output_dir: str | Path, *, max_q: float | None
     seq_col = ET.SubElement(root, "SequenceCollection")
     db_map: dict[str, str] = {}
     pep_map: dict[tuple[str, str], str] = {}
+    pep_mods_map: dict[tuple[str, str], list[tuple[int, float, str | None, str]]] = {}
     pe_map: dict[tuple[str, str], str] = {}
 
-    # Pre-filter confident target proteins so ALL DBSequence elements are registered first (strict mzIdentML 1.2 XSD order!)
     prots_df = result.proteins
     pt_filtered = pd.DataFrame()
     if prots_df is not None and not prots_df.empty:
@@ -481,9 +701,9 @@ def export_mzidentml(result: Any, output_dir: str | Path, *, max_q: float | None
             pt_tmp = pt_tmp[pd.to_numeric(pt_tmp["protein_q"], errors="coerce") <= fdr_lim]
         pt_filtered = pt_tmp
 
-    # Pass 1: register ALL <DBSequence> elements first
+    # Pass 1: register ALL <DBSequence> elements first (strict mzIdentML 1.2.0 XSD order)
+    prots_col = "protein_group" if (not df.empty and "protein_group" in df.columns) else ("proteins" if (not df.empty and "proteins" in df.columns) else None)
     if not df.empty:
-        prots_col = "protein_group" if "protein_group" in df.columns else ("proteins" if "proteins" in df.columns else None)
         for _, row in df.iterrows():
             pg = str(row[prots_col]) if prots_col is not None else "UNKNOWN"
             first_acc = pg.split(";")[0] if pg else "UNKNOWN"
@@ -499,9 +719,11 @@ def export_mzidentml(result: Any, output_dir: str | Path, *, max_q: float | None
                 db_id = f"DBSeq_{len(db_map) + 1}"
                 db_map[first_acc] = db_id
                 ET.SubElement(seq_col, "DBSequence", {"id": db_id, "accession": first_acc, "searchDatabase_ref": "SDB_1"})
-
-    # Pass 2: emit ALL <Peptide> elements
-    if not df.empty:
+    # Pass 2: emit ALL <Peptide> elements with strict <PeptideSequence> -> <Modification>* order
+    if df.empty:
+        p0 = ET.SubElement(seq_col, "Peptide", {"id": "Pep_0"})
+        ET.SubElement(p0, "PeptideSequence")
+    else:
         for _, row in df.iterrows():
             seq = str(row["sequence"]) if "sequence" in df.columns else ""
             mseq = str(row["mod_sequence"]) if "mod_sequence" in df.columns else seq
@@ -511,12 +733,29 @@ def export_mzidentml(result: Any, output_dir: str | Path, *, max_q: float | None
                 pep_map[pk] = pid
                 p_el = ET.SubElement(seq_col, "Peptide", {"id": pid})
                 ET.SubElement(p_el, "PeptideSequence").text = seq
-                if mseq != seq:
-                    ET.SubElement(p_el, "userParam", {"name": "ModifiedSequence", "value": mseq})
+                parsed_mods = _parse_mzid_modifications(seq, mseq)
+                pep_mods_map[pk] = parsed_mods
+                for loc, dm, uid, nm in parsed_mods:
+                    m_el = ET.SubElement(p_el, "Modification", {
+                        "location": str(loc),
+                        "monoisotopicMassDelta": f"{dm:.6f}",
+                    })
+                    if uid is not None:
+                        ET.SubElement(m_el, "cvParam", {
+                            "cvRef": "UNIMOD",
+                            "accession": f"UNIMOD:{uid}",
+                            "name": nm,
+                        })
+                    else:
+                        ET.SubElement(m_el, "cvParam", {
+                            "cvRef": "PSI-MS",
+                            "accession": "MS:1001460",
+                            "name": "unknown modification",
+                            "value": nm,
+                        })
 
     # Pass 3: emit ALL <PeptideEvidence> elements
     if not df.empty:
-        prots_col = "protein_group" if "protein_group" in df.columns else ("proteins" if "proteins" in df.columns else None)
         for _, row in df.iterrows():
             pg = str(row[prots_col]) if prots_col is not None else "UNKNOWN"
             first_acc = pg.split(";")[0] if pg else "UNKNOWN"
@@ -534,7 +773,8 @@ def export_mzidentml(result: Any, output_dir: str | Path, *, max_q: float | None
     si = ET.SubElement(ac, "SpectrumIdentification", {
         "id": "SI_1", "spectrumIdentificationProtocol_ref": "SIP_1", "spectrumIdentificationList_ref": "SIL_1",
     })
-    ET.SubElement(si, "InputSpectra", {"spectraData_ref": "SD_1"})
+    for rid in run_ids_ordered:
+        ET.SubElement(si, "InputSpectra", {"spectraData_ref": sd_id_by_run[rid]})
     ET.SubElement(si, "SearchDatabaseRef", {"searchDatabase_ref": "SDB_1"})
     pd_act = ET.SubElement(ac, "ProteinDetection", {
         "id": "PD_1", "proteinDetectionProtocol_ref": "PDP_1", "proteinDetectionList_ref": "PDL_1",
@@ -562,53 +802,97 @@ def export_mzidentml(result: Any, output_dir: str | Path, *, max_q: float | None
 
     dc = ET.SubElement(root, "DataCollection")
     inp = ET.SubElement(dc, "Inputs")
-    sdb = ET.SubElement(inp, "SearchDatabase", {"id": "SDB_1", "location": "database.fasta"})
-    ET.SubElement(sdb, "DatabaseName").append(ET.Element("userParam", {"name": "FASTA"}))
-    sd = ET.SubElement(inp, "SpectraData", {"id": "SD_1", "location": "spectra.mzML"})
-    ff = ET.SubElement(sd, "FileFormat")
-    ET.SubElement(ff, "cvParam", {"cvRef": "PSI-MS", "accession": "MS:1000584", "name": "mzML format"})
+    # Strict XSD order inside <SearchDatabase>: <FileFormat> -> <DatabaseName> -> <cvParam>*
+    fasta_loc = str(result.diagnostics.get("fasta") or "database.fasta") if isinstance(result.diagnostics, dict) else "database.fasta"
+    sdb = ET.SubElement(inp, "SearchDatabase", {"id": "SDB_1", "location": fasta_loc})
+    sdb_ff = ET.SubElement(sdb, "FileFormat")
+    ET.SubElement(sdb_ff, "cvParam", {"cvRef": "PSI-MS", "accession": "MS:1001348", "name": "FASTA format"})
+    sdb_nm = ET.SubElement(sdb, "DatabaseName")
+    ET.SubElement(sdb_nm, "userParam", {"name": "FASTA", "value": Path(fasta_loc).name})
+
+    for rid in run_ids_ordered:
+        rloc = run_file_map.get(rid, f"{rid}.mzML")
+        sd = ET.SubElement(inp, "SpectraData", {"id": sd_id_by_run[rid], "location": rloc})
+        ff = ET.SubElement(sd, "FileFormat")
+        ET.SubElement(ff, "cvParam", {"cvRef": "PSI-MS", "accession": "MS:1000584", "name": "mzML format"})
+        sid_fmt = ET.SubElement(sd, "SpectrumIDFormat")
+        ET.SubElement(sid_fmt, "cvParam", {"cvRef": "PSI-MS", "accession": "MS:1000776", "name": "scan number only nativeID format"})
 
     ad = ET.SubElement(dc, "AnalysisData")
     sil = ET.SubElement(ad, "SpectrumIdentificationList", {"id": "SIL_1"})
-    if not df.empty:
+    pe_siis_by_db: dict[str, dict[str, list[str]]] = {}
+    if df.empty:
+        # mzIdentML 1.2.0 XSD requires minOccurs="1" <SpectrumIdentificationResult> AND minOccurs="1" <SpectrumIdentificationItem>
+        sir0 = ET.SubElement(sil, "SpectrumIdentificationResult", {
+            "id": "SIR_0", "spectrumID": "scan=0", "spectraData_ref": sd_id_by_run[run_ids_ordered[0]],
+        })
+        ET.SubElement(sir0, "SpectrumIdentificationItem", {
+            "id": "SII_0_1",
+            "rank": "0",
+            "chargeState": "0",
+            "experimentalMassToCharge": "0.0",
+            "peptide_ref": "Pep_0",
+            "passThreshold": "false",
+        })
+    else:
         q_col = "precursor_q" if (result.mode == "dia" and "precursor_q" in df.columns) else "spectrum_q"
-        prots_col = "protein_group" if "protein_group" in df.columns else ("proteins" if "proteins" in df.columns else None)
+        cols = set(df.columns)
         for idx_r, row in df.iterrows():
-            rid = str(row["run_id"]) if "run_id" in df.columns else "run_0"
-            scan = str(row["scan_num"]) if "scan_num" in df.columns else str(idx_r + 1)
+            rid = str(row["run_id"]) if "run_id" in cols else run_ids_ordered[0]
+            scan = str(row["scan_num"]) if "scan_num" in cols else str(idx_r + 1)
+            sd_ref = sd_id_by_run.get(rid, "SD_1")
             sir = ET.SubElement(sil, "SpectrumIdentificationResult", {
-                "id": f"SIR_{idx_r + 1}", "spectrumID": f"run={rid} scan={scan}", "spectraData_ref": "SD_1",
+                "id": f"SIR_{idx_r + 1}", "spectrumID": f"scan={scan}", "spectraData_ref": sd_ref,
             })
-            seq = str(row["sequence"]) if "sequence" in df.columns else ""
-            mseq = str(row["mod_sequence"]) if "mod_sequence" in df.columns else seq
+            seq = str(row["sequence"]) if "sequence" in cols else ""
+            mseq = str(row["mod_sequence"]) if "mod_sequence" in cols else seq
             pg = str(row[prots_col]) if prots_col is not None else "UNKNOWN"
             first_acc = pg.split(";")[0] if pg else "UNKNOWN"
+            db_id = db_map[first_acc]
             pid = pep_map[(seq, mseq)]
-            pe_id = pe_map[(pid, db_map[first_acc])]
-            z = int(row["charge"]) if ("charge" in df.columns and pd.notna(row["charge"])) else 2
+            pe_id = pe_map[(pid, db_id)]
+            z = int(row["charge"]) if ("charge" in cols and pd.notna(row["charge"])) else 2
+            exp_mz, calc_mz = _row_mz_for_mzid(row, cols, seq, pep_mods_map.get((seq, mseq), []), z)
+            sii_id = f"SII_{idx_r + 1}_1"
             sii = ET.SubElement(sir, "SpectrumIdentificationItem", {
-                "id": f"SII_{idx_r + 1}_1", "rank": "1", "chargeState": str(z),
-                "experimentalMassToCharge": f"{float(row['calc_mass']) / max(1, z) + 1.007276:.6f}" if ("calc_mass" in df.columns and pd.notna(row["calc_mass"])) else "0.0",
-                "peptide_ref": pid, "passThreshold": "true",
+                "id": sii_id,
+                "rank": "1",
+                "chargeState": str(z),
+                "experimentalMassToCharge": f"{exp_mz:.6f}",
+                "calculatedMassToCharge": f"{calc_mz:.6f}",
+                "peptide_ref": pid,
+                "passThreshold": "true",
             })
             ET.SubElement(sii, "PeptideEvidenceRef", {"peptideEvidence_ref": pe_id})
-            if "score" in df.columns and pd.notna(row["score"]):
-                ET.SubElement(sii, "userParam", {"name": "CUPELLA:score", "value": f"{float(row['score']):.6f}"})
-            if q_col in df.columns and pd.notna(row[q_col]):
+            # Strict XSD order inside SII: PeptideEvidenceRef* -> cvParam* -> userParam*
+            if q_col in cols and pd.notna(row[q_col]):
                 ET.SubElement(sii, "cvParam", {
                     "cvRef": "PSI-MS", "accession": "MS:1002354", "name": "PSM-level q-value",
                     "value": f"{float(row[q_col]):.6g}",
                 })
+            if "score" in cols and pd.notna(row["score"]):
+                ET.SubElement(sii, "userParam", {"name": "CUPELLA:score", "value": f"{float(row['score']):.6f}"})
+            pe_siis_by_db.setdefault(db_id, {}).setdefault(pe_id, []).append(sii_id)
 
     pdl = ET.SubElement(ad, "ProteinDetectionList", {"id": "PDL_1"})
     if not pt_filtered.empty:
+        pag_idx = 0
         for gi, (_, prow) in enumerate(pt_filtered.iterrows(), 1):
             pg_name = str(prow["protein_group"]) if "protein_group" in pt_filtered.columns else f"PG_{gi}"
             first_acc = pg_name.split(";")[0] if pg_name else f"PG_{gi}"
-            pag = ET.SubElement(pdl, "ProteinAmbiguityGroup", {"id": f"PAG_{gi}"})
+            db_id = db_map.get(first_acc)
+            ev_map = pe_siis_by_db.get(db_id or "", {})
+            if not ev_map:
+                continue
+            pag_idx += 1
+            pag = ET.SubElement(pdl, "ProteinAmbiguityGroup", {"id": f"PAG_{pag_idx}"})
             pdh = ET.SubElement(pag, "ProteinDetectionHypothesis", {
-                "id": f"PDH_{gi}_1", "dBSequence_ref": db_map[first_acc], "passThreshold": "true",
+                "id": f"PDH_{pag_idx}_1", "dBSequence_ref": db_id, "passThreshold": "true",
             })
+            for pe_id, sii_ids in ev_map.items():
+                ph = ET.SubElement(pdh, "PeptideHypothesis", {"peptideEvidence_ref": pe_id})
+                for sii_id in sii_ids:
+                    ET.SubElement(ph, "SpectrumIdentificationItemRef", {"spectrumIdentificationItem_ref": sii_id})
             if "protein_q" in pt_filtered.columns and pd.notna(prow["protein_q"]):
                 ET.SubElement(pdh, "cvParam", {
                     "cvRef": "PSI-MS", "accession": "MS:1002369", "name": "protein group-level q-value",

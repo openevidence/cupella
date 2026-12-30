@@ -1,13 +1,13 @@
 {
   "repo": "openevidence/cupella",
   "method": "cupella",
-  "version": "0.19.0",
-  "base_tag": "v0.18.0",
-  "base_ref": "aa0b8ec7f3d9b147e4ac527968e9f8f5a59807c5",
-  "base_sha": "aa0b8ec7f3d9b147e4ac527968e9f8f5a59807c5",
-  "base_src_sha256": "74abcb0c4da149492fe3ff8eb33a95418ef9d8d5cc6936d360310b3d1a9787dc",
-  "head_src_tree": "536a21d296333a3502ed89d2f1a3ad347f980505",
-  "head_src_sha256": "75bc273857e80e49e79332c2f7170cbd20640ebbbf4c528598f275a4bb2c3f1b",
+  "version": "0.20.1",
+  "base_tag": "v0.19.0",
+  "base_ref": "v0.19.0",
+  "base_sha": "7f66ca68242afe0036fa1f87a76934a635dcc920",
+  "base_src_sha256": "75bc273857e80e49e79332c2f7170cbd20640ebbbf4c528598f275a4bb2c3f1b",
+  "head_src_tree": "65dd1fa6946b5f06aa4b2f010d64001e66df5504",
+  "head_src_sha256": "f4ac8c1e6a7fe7be70e2e7a919e692dddf810459d77293306ad255a2269d9f69",
   "null_classes": {
     "depth": "present",
     "shuffle": "present",
@@ -3004,22 +3004,22 @@
     },
     {
       "name": "pbx.pxd020586.read_s",
-      "base": 0.1898,
-      "head": 0.1836,
+      "base": 0.1796,
+      "head": 0.1834,
       "higher_is_better": false,
       "unit": "s"
     },
     {
       "name": "pbx.pxd020586.norm_s",
-      "base": 20.3344,
-      "head": 0.4633,
+      "base": 0.4446,
+      "head": 0.437,
       "higher_is_better": false,
       "unit": "s"
     },
     {
       "name": "pbx.pxd020586.da_s",
-      "base": 0.374,
-      "head": 0.3745,
+      "base": 0.3681,
+      "head": 0.3677,
       "higher_is_better": false,
       "unit": "s"
     },
@@ -3060,22 +3060,22 @@
     },
     {
       "name": "pbx.pxd086832.read_s",
-      "base": 0.0152,
-      "head": 0.0144,
+      "base": 0.0144,
+      "head": 0.0159,
       "higher_is_better": false,
       "unit": "s"
     },
     {
       "name": "pbx.pxd086832.norm_s",
-      "base": 1.6708,
-      "head": 0.0253,
+      "base": 0.0174,
+      "head": 0.0196,
       "higher_is_better": false,
       "unit": "s"
     },
     {
       "name": "pbx.pxd086832.da_s",
-      "base": 0.0066,
-      "head": 0.0079,
+      "base": 0.0071,
+      "head": 0.007,
       "higher_is_better": false,
       "unit": "s"
     },
@@ -3111,7 +3111,7 @@
     },
     {
       "name": "pbx.null.perm_max_abs_diff",
-      "base": 1.4210854715202004e-14,
+      "base": 1.0658141036401503e-14,
       "head": 1.0658141036401503e-14,
       "higher_is_better": false,
       "unit": "abs",
@@ -3249,8 +3249,8 @@
     },
     {
       "name": "workflow.quant_500run_60core.norm_10k_x_500_s",
-      "base": 0.158,
-      "head": 0.158,
+      "base": 0.571,
+      "head": 0.587,
       "higher_is_better": false,
       "unit": "s"
     },
@@ -3299,7 +3299,7 @@
     {
       "name": "workflow.dia_hela_acetyl_nterm.unimod1_precursors_1pct",
       "base": 954,
-      "head": 954,
+      "head": 716,
       "higher_is_better": true,
       "unit": "count"
     },
@@ -3327,6 +3327,124 @@
       "unit": "count",
       "null_class": "structureless",
       "n": 500
+    },
+    {
+      "name": "workflow.dia_hela_60core.p1_alltarget",
+      "base": 97066,
+      "head": 97066,
+      "higher_is_better": true
+    },
+    {
+      "name": "workflow.dia_hela_60core.pg_alltarget",
+      "base": 7088,
+      "head": 7088,
+      "higher_is_better": true
+    },
+    {
+      "name": "workflow.dia_hela_60core.entrap_p1",
+      "base": 775,
+      "head": 775,
+      "higher_is_better": false
+    },
+    {
+      "name": "workflow.dda_export_ecoli.diann_nonzero_qty_rows",
+      "base": 0,
+      "head": 13630,
+      "higher_is_better": true
+    },
+    {
+      "name": "workflow.dda_export_ecoli.diann_duplicate_rows",
+      "base": 32665,
+      "head": 0,
+      "higher_is_better": false
+    },
+    {
+      "name": "workflow.dda_export_ecoli.mzid_sii_preserved",
+      "base": 46316,
+      "head": 46316,
+      "higher_is_better": true
+    },
+    {
+      "name": "workflow.dda_export_ecoli.mzid_xsd_errors",
+      "base": 1,
+      "head": 0,
+      "higher_is_better": false
+    },
+    {
+      "name": "workflow.dia_export_ecoli.mzid_xsd_errors",
+      "base": 1,
+      "head": 0,
+      "higher_is_better": false
+    },
+    {
+      "name": "workflow.null_5class.c1_depth_1x_fp",
+      "base": 0,
+      "head": 0,
+      "higher_is_better": false,
+      "null_class": "depth"
+    },
+    {
+      "name": "workflow.null_5class.c1_depth_10x_fp",
+      "base": 0,
+      "head": 0,
+      "higher_is_better": false,
+      "null_class": "depth"
+    },
+    {
+      "name": "workflow.null_5class.c2_thread_1t_vs_60t_diff",
+      "base": 0,
+      "head": 0,
+      "higher_is_better": false,
+      "null_class": "shuffle"
+    },
+    {
+      "name": "workflow.null_5class.c2_fasta_shuffle_diff",
+      "base": 0,
+      "head": 0,
+      "higher_is_better": false,
+      "null_class": "shuffle"
+    },
+    {
+      "name": "workflow.null_5class.c3_5seed_mean_flip_share",
+      "base": 0.0659,
+      "head": 0.0659,
+      "higher_is_better": false,
+      "null_class": "seed"
+    },
+    {
+      "name": "workflow.null_5class.c4_wrong_sp_ecoli_pyro_fp_psm",
+      "base": 0,
+      "head": 0,
+      "higher_is_better": false,
+      "null_class": "role_swap"
+    },
+    {
+      "name": "workflow.null_5class.c5_noise_n1000_fp",
+      "base": 0,
+      "head": 0,
+      "higher_is_better": false,
+      "null_class": "structureless"
+    },
+    {
+      "name": "pbx.null.paired_within_donor_fp_1pct",
+      "base": 0,
+      "head": 0,
+      "higher_is_better": false,
+      "null_class": "depth"
+    },
+    {
+      "name": "pbx.null.paired_within_donor_fp_5pct",
+      "base": 0,
+      "head": 0,
+      "higher_is_better": false,
+      "null_class": "depth"
+    },
+    {
+      "name": "pbx.null.paired_within_donor_role_swap_err",
+      "base": 0.0,
+      "head": 0.0,
+      "higher_is_better": false,
+      "null_class": "role_swap"
     }
   ]
 }

@@ -1,8 +1,8 @@
-# CUPELLA 0.19.0 — Method & Source Pointer Map
+# CUPELLA 0.20.1 — Method & Source Pointer Map
 
-- **Version:** `0.19.0`
-- **`HEAD:src` tree:** `536a21d296333a3502ed89d2f1a3ad347f980505` (`56` files under `src/`: `23` Python, `33` C++20 `_core` files)
-- **`src_sha256`:** `75bc273857e80e49e79332c2f7170cbd20640ebbbf4c528598f275a4bb2c3f1b`
+- **Version:** `0.20.1`
+- **`HEAD:src` tree:** `65dd1fa6946b5f06aa4b2f010d64001e66df5504` (`56` files under `src/`: `23` Python, `33` C++20 `_core` files)
+- **`src_sha256`:** `f4ac8c1e6a7fe7be70e2e7a919e692dddf810459d77293306ad255a2269d9f69`
 
 ## Core Architecture & Exact Symbol Pointers
 
@@ -48,12 +48,12 @@
 
 ### 5. Pipeline Orchestration, Readers, Calibration, Mobility, Own-Library & Quant
 - `src/cupella/engine.py:494` — `_odds_without_a_law`: OOF empirical log-odds with `m * n_searched` denominator and bounded `1e-4 * tanh` tie-breaker.
-- `src/cupella/engine.py:1868` — `_precursors_by_run`: cross-run DDA MS1 quantification & survey transfer driver.
-- `src/cupella/engine.py:3095` — `_reference`: fingerprint tie-broken reference run selector for multi-run library-free DIA.
-- `src/cupella/engine.py:2971` — `_search_directly`: library-free DIA direct spectrum unmixing and peptide search.
-- `src/cupella/engine.py:3279` — `_search_dia_pipeline`: streaming per-run extraction, pre-pruning fragment competition, experiment-wide precursor list, and cross-run `look_again`.
-- `src/cupella/engine.py:1501` — `_search_dda_pipeline`: DDA search, rescoring, protein grouping, and MS1/TMT quantification.
-- `src/cupella/engine.py:4616` — `search`: unified public entry point across DDA, DIA, library-free DIA, PTM, TMT, and 4D timsTOF.
+- `src/cupella/engine.py:1901` — `_precursors_by_run`: cross-run DDA MS1 quantification & survey transfer driver.
+- `src/cupella/engine.py:3128` — `_reference`: fingerprint tie-broken reference run selector for multi-run library-free DIA.
+- `src/cupella/engine.py:3004` — `_search_directly`: library-free DIA direct spectrum unmixing and peptide search.
+- `src/cupella/engine.py:3312` — `_search_dia_pipeline`: streaming per-run extraction, pre-pruning fragment competition, experiment-wide precursor list, and cross-run `look_again`.
+- `src/cupella/engine.py:1534` — `_search_dda_pipeline`: DDA search, rescoring, protein grouping, and MS1/TMT quantification.
+- `src/cupella/engine.py:4649` — `search`: unified public entry point across DDA, DIA, library-free DIA, PTM, TMT, and 4D timsTOF.
 - `src/cupella/calibration.py:26` — `detect_acquisition_mode`: cyclic-transition & m/z-coverage DIA vs DDA auto-detector (300-window Astral supported).
 - `src/cupella/tims.py:69` — `read_tims`: native Bruker `.d` timsTOF reader with canonical mobility ordering.
 - `src/cupella/_core/tims_reader.hpp:405` — `tims::read`: memory-shrunk 2D TOF-mobility centroiding reader.
@@ -61,10 +61,10 @@
 - `src/cupella/_core/unmix.hpp:150` — `unmix_spectra`: chimeric precursor envelope extraction.
 - `src/cupella/mobility.py:35` — `MobilityModel`: cross-fitted 1/K0 ion-mobility predictor.
 - `src/cupella/own_library.py:452` — `predicted_library`: empirical + learned in-silico library builder.
-- `src/cupella/library.py:201` — `load_tsv_library`: compact TSV spectral library loader.
+- `src/cupella/library.py:255` — `load_tsv_library`: compact TSV spectral library loader.
 - `src/cupella/quant.py:549` — `delayed_normalize_runs`: Rousseeuw–Leroy shortest-half mode EB Fisher-Huber IRLS normalization.
 - `src/cupella/_core/chemistry.hpp:148` — `compute_neutral_mass`: peptide mass and enzyme digestion definitions.
-- `src/cupella/_core/bindings.cpp:1290` — `_cupella_ext`: C++20 pybind11 extension bindings.
+- `src/cupella/_core/bindings.cpp:1309` — `_cupella_ext`: C++20 pybind11 extension bindings.
 
 ### 6. Near-Copy Substitutions, Target-Law Competition & Two-Look Direct DIA (`v0.15.0`)
 - `src/cupella/relatives.py:43` — `weigh`: BLOSUM62 1- and 2-substitution near-copy screening with Sanov binomial KL guard, monotone bisection for exchanged fraction, and sigmoid-damped conditional doubt.
@@ -72,7 +72,7 @@
 - `src/cupella/_core/relatives.hpp:41` — `Exchanges`: BLOSUM62 substitution index with I/L equivalence and bounded ASCII lookup.
 - `src/cupella/_core/relatives.hpp:170` — `Weigher`: parallel C++20 1- and 2-substitution precursor-mass and fragment-spectrum neighbor search.
 - `src/cupella/_core/target_law.hpp:129` — `TargetJudge`: C++20 3-fold empirical-Bayes Multi-Knockoff Fisher-scoring target-score competition law with finite/bounded score filtering.
-- `src/cupella/engine.py:3624` — `_OOFDiaRTModel`: strictly 3-fold out-of-fold Round-0 direct-DIA retention-time calibration.
+- `src/cupella/engine.py:3657` — `_OOFDiaRTModel`: strictly 3-fold out-of-fold Round-0 direct-DIA retention-time calibration.
 - `src/cupella/own_library.py:452` — `predicted_library`: uncapped empirical-library RT/intensity/mobility prediction and library assembly.
 
 ### 7. Self-Attention Fragment Model, Exact PTM Gauge, Shortest-Half Mode Quant & Fast Tiles (0.16.0)
@@ -93,7 +93,7 @@
 
 - **Register-tiled `SpecConv` & indexed `TargetJudge` / `HGB`:** `src/cupella/_core/spec_net.hpp:185` — `bonds_fwd`, `src/cupella/_core/evidence_core.hpp:676` — `score_judge_indexed`, `src/cupella/_core/hgb_core.hpp:163` — `best_split_col`.
 - **Work-bounded DIA wavefront, `O(1)` RT skip & parallel `read_mzml`:** `src/cupella/_core/dia_core.hpp:2980` — `score_dia_all_strips_packed`, `src/cupella/_core/dia_core.hpp:4085` — `unique_base_cols_f32`, `src/cupella/_core/dia_core.hpp:4417` — `multi_knockoff_paired_dense_cpp`, `src/cupella/_core/mzml_reader.hpp:1214` — `save_spectra_run`, `src/cupella/_core/mzml_reader.hpp:1255` — `load_spectra_run`.
-- **Multi-run disk-backed streaming:** `src/cupella/engine.py:2827` — `_CohortSpillStore`, `src/cupella/engine.py:2251` — `_build_cat_str`.
+- **Multi-run disk-backed streaming:** `src/cupella/engine.py:2860` — `_CohortSpillStore`, `src/cupella/engine.py:2284` — `_build_cat_str`.
 - **Lossless 4D `timsTOF diaPASEF` `PackedRun` & MS1 `stub`:** `src/cupella/_core/tims_reader.hpp:122` — `PackedRun`, `src/cupella/_core/dia_core.hpp:553` — `build_ms1_inverted_index`, `src/cupella/tims.py:69` — `read_tims`.
 - **Blank-run zero-drift `RunsPrior`:** `src/cupella/_core/runs_core.hpp:20` — `RunsPrior`.
 
@@ -106,13 +106,13 @@
 ## Workflow & Scaling Additions (`0.19.0`)
 
 - **Downstream Export & Precursor Matrix Contracts:**
-  - `src/cupella/engine.py:4442` — `_build_dia_precursor_matrix`
-  - `src/cupella/export.py:198` — `export_diann`
-  - `src/cupella/export.py:388` — `export_msstats`
-  - `src/cupella/export.py:442` — `export_mzidentml`
+  - `src/cupella/engine.py:4475` — `_build_dia_precursor_matrix`
+  - `src/cupella/export.py:307` — `export_diann`
+  - `src/cupella/export.py:499` — `export_msstats`
+  - `src/cupella/export.py:644` — `export_mzidentml`
 - **Uncapped Thread Resolution & C++20/OpenMP Cohort Quantification:**
-  - `src/cupella/engine.py:4598` — `_resolve_n_threads`
-  - `src/cupella/engine.py:4572` — `_assign_run_ids`
+  - `src/cupella/engine.py:4631` — `_resolve_n_threads`
+  - `src/cupella/engine.py:4605` — `_assign_run_ids`
   - `src/cupella/_core/quant_core.hpp:377` — `cupella::maxlfq_rollup_batch_cpp`
   - `src/cupella/_core/quant_core.hpp:412` — `cupella::delayed_normalize_large_n_cpp`
   - `src/cupella/_core/quant_core.hpp:753` — `cupella::interference_weighted_precursor_quant_large_n_batch_cpp`
@@ -122,3 +122,10 @@
   - `src/cupella/_core/mzml_reader.hpp:467` — `cupella::decode_numpress_slof`
   - `src/cupella/_core/mzml_reader.hpp:486` — `cupella::centroid_profile_spectrum`
   - `src/cupella/raw_io.py:47` — `convert_vendor_to_mzml`
+
+### 9. Surgical Export, Paired Donor DA, and Protein-N-Term Chemistry (`v0.20.1`)
+- **DDA precursor collapse & strict `(run, mod_sequence, charge)` MS1 join:** `src/cupella/export.py:215` — `_collapse_and_quantify_rows` (used exclusively by `export_diann` and `export_msstats`; `export_mzidentml` stays strictly PSM-level with zero PSM collapsing).
+- **Strict HUPO-PSI `mzIdentML 1.2.0` XSD exporter:** `src/cupella/export.py:644` — `export_mzidentml` (`0` errors under `xmlschema` & `lxml.etree.XMLSchema` across DDA, DIA/AIF, and 0-hit `CupellaResult` with `Pep_0`/`SII_0_1`).
+- **Canonical FASTA `GN=` & library-only DIA `Genes`:** `src/cupella/library.py:85` — `read_fasta_gene_map`, `src/cupella/engine.py:4774` — `_attach_fasta_gene_meta`, `src/cupella/export.py:161` — `_protein_meta_fields`.
+- **Strict paired within-donor differential abundance:** `src/cupella/quant.py:901` — `pbx_differential_abundance` (Smyth EB 1-sample paired `t`-test strictly when all contrast donors span both conditions with `n_donors >= 2`, `mean_a`/`mean_b` computed over `fin_d`, explicit `ValueError` on mixed designs).
+- **Protein-N-term (`site=3`) vs Peptide-N-term (`site=1`) chemistry:** `src/cupella/_core/chemistry.hpp:221` — `DigestDB::family_is_prot_nterm`, `src/cupella/engine.py:595` — `_BUILTIN_VAR_MODS`, `src/cupella/own_library.py:130` — `_format_mod_seq`.

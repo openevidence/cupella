@@ -66,11 +66,11 @@ from .mixture import (
     mod_kind,
     model_folds,
 )
-from .library import SpectralLibrary, build_insilico_library, load_tsv_library, read_fasta, write_tsv_library
+from .library import SpectralLibrary, build_insilico_library, load_tsv_library, read_fasta, read_fasta_gene_map, write_tsv_library
 from .isobaric import neighbour_matrices, quantify_labels, read_impurities, read_signals
 from .mobility import Cells, MobilityModel, at_home, mobility_index, one_list_per_entry, sliced, whole_pairs
 from .tims import is_tims, read_tims
-from .own_library import already_met, calibrate_direct, complete_groups, elution_width, form_keys, form_signatures, join_libraries, look_again_at_modified, mixture_calibration, no_matches, own_ion_columns, peptidoform_strata, predicted_library, signature_strata
+from .own_library import _format_mod_seq, already_met, calibrate_direct, complete_groups, elution_width, form_keys, form_signatures, join_libraries, look_again_at_modified, mixture_calibration, no_matches, own_ion_columns, peptidoform_strata, predicted_library, signature_strata
 from .ptm import (
     PHOSPHATE,
     elution_groups,
@@ -593,8 +593,14 @@ _TMT_KITS["tmt16"] = _TMT_KITS["tmtpro"]
 _TMT_KITS["tmtpro18"] = _TMT_KITS["tmt18"]
 
 _BUILTIN_VAR_MODS: dict[str, tuple[int, str, float]] = {
-    "acetyl@n-term": (1, "", 42.010565),
-    "acetylation@n-term": (1, "", 42.010565),
+    # Protein N-term acetylation (pos 1 Met-intact or pos 2 post-Met-cleaved, site=3);
+    # use Acetyl@Peptide-N-term for arbitrary peptide N-termini (site=1).
+    "acetyl@n-term": (3, "", 42.010565),
+    "acetylation@n-term": (3, "", 42.010565),
+    "acetyl@protein-n-term": (3, "", 42.010565),
+    "acetyl@prot-n-term": (3, "", 42.010565),
+    "acetyl@peptide-n-term": (1, "", 42.010565),
+    "acetyl@pep-n-term": (1, "", 42.010565),
     "acetyl@k": (0, "K", 42.010565),
     "deamidation@nq": (0, "NQ", 0.984016),
     "deamidated@nq": (0, "NQ", 0.984016),
@@ -673,11 +679,21 @@ def _parse_modifications_ext(
                         raise ValueError(f"Invalid static modification residues in specification: {m}")
                     cstat.append((res, mass_v))
             else:
-                if tl in ("n-term", "nterm"):
+                # Consistent N-term site rule:
+                #   @Protein-N-term (site=3) -> protein N-terminus only (pos 1 Met-intact or pos 2 post-Met-cleaved)
+                #   @Peptide-N-term / @N-term (site=1) -> any peptide N-terminus
+                if tl in ("protein-n-term", "prot-n-term", "protein_n_term"):
+                    cvar.append((3, "", mass_v))
+                elif tl.startswith(("protein-n-term:", "prot-n-term:", "protein_n_term:")):
+                    res = tgt_raw.split(":", 1)[1].strip().upper()
+                    if not res or not set(res).issubset(_VALID_AA_CHARS):
+                        raise ValueError(f"Invalid Protein-N-term modification residues in specification: {m}")
+                    cvar.append((3, res, mass_v))
+                elif tl in ("n-term", "nterm", "peptide-n-term", "pep-n-term", "peptide_n_term"):
                     cvar.append((1, "", mass_v))
                 elif tl in ("c-term", "cterm"):
                     cvar.append((2, "", mass_v))
-                elif tl.startswith("n-term:"):
+                elif tl.startswith(("n-term:", "nterm:", "peptide-n-term:", "pep-n-term:", "peptide_n_term:")):
                     res = tgt_raw.split(":", 1)[1].strip().upper()
                     if not res or not set(res).issubset(_VALID_AA_CHARS):
                         raise ValueError(f"Invalid N-term modification residues in specification: {m}")
@@ -1268,6 +1284,23 @@ def _dda_match_frame(
         "mod_type0": p2["mod_type0"].astype(np.int32),
         "mod_pos1": p2["mod_pos1"].astype(np.int32),
         "mod_type1": p2["mod_type1"].astype(np.int32),
+        "mod_sequence": [
+            _format_mod_seq(
+                s_i,
+                np.array([p0_i, p1_i], dtype=np.int64),
+                np.array([t0_i, t1_i], dtype=np.int64),
+                database.mod_masses,
+                {4 + idx_c: int(st_c) for idx_c, (st_c, _, _) in enumerate(cvar)},
+            ) if int(nm_i) > 0 else s_i
+            for s_i, nm_i, p0_i, t0_i, p1_i, t1_i in zip(
+                hit_seqs,
+                p2["n_mods"].tolist(),
+                p2["mod_pos0"].tolist(),
+                p2["mod_type0"].tolist(),
+                p2["mod_pos1"].tolist(),
+                p2["mod_type1"].tolist(),
+            )
+        ],
         "rt_min": p2["rt_min"].astype(np.float64),
         "exp_mz": p2["exp_mz"],
         "calc_mass": p2["calc_mass"],
@@ -1892,7 +1925,7 @@ def _precursors_by_run(psms: pd.DataFrame, family: np.ndarray, runs: list[dict[s
     known, its_group = matches.iloc[first], group[sure[first]]
     in_experiment, group_passes = (known[c].to_numpy(dtype=np.float64) <= fdr for c in ("peptide_q", "protein_q"))
 
-    named = ["protein_group", "proteins", "sequence", "charge", "n_mods", "mod_pos0", "mod_type0", "mod_pos1", "mod_type1", "calc_mass", "peptide_q", "protein_q"]
+    named = [c for c in ("protein_group", "proteins", "sequence", "mod_sequence", "charge", "n_mods", "mod_pos0", "mod_type0", "mod_pos1", "mod_type1", "calc_mass", "peptide_q", "protein_q") if c in known.columns]
     def rows(which: np.ndarray, r: np.ndarray, at: np.ndarray, much: np.ndarray, q: np.ndarray, by_spectrum: bool) -> pd.DataFrame:
         part = known[named].iloc[which].reset_index(drop=True)
         part.insert(0, "run_id", np.array([rec["run_id"] for rec in runs], dtype=object)[r])
@@ -4716,6 +4749,7 @@ def search(
             )
             if hasattr(result, "diagnostics") and isinstance(result.diagnostics, dict):
                 result.diagnostics["threads"] = int(n_threads)
+            _attach_fasta_gene_meta(result, fasta_path, lib_obj=lib_obj)
             if library is None:
                 result.own_library = lib_obj
                 result.diagnostics["own_library"] = own
@@ -4733,7 +4767,44 @@ def search(
         )
         if hasattr(result, "diagnostics") and isinstance(result.diagnostics, dict):
             result.diagnostics["threads"] = int(n_threads)
+        _attach_fasta_gene_meta(result, fasta_path)
         return result
+
+
+def _attach_fasta_gene_meta(
+    result: CupellaResult,
+    fasta_path: str | Path | None,
+    *,
+    lib_obj: SpectralLibrary | None = None,
+) -> None:
+    """Attach FASTA path, canonical FASTA GN= gene names/descriptions, or explicit library Genes when FASTA is absent."""
+    if not hasattr(result, "diagnostics") or not isinstance(result.diagnostics, dict):
+        return
+    seen: set[str] = set()
+    if result.proteins is not None and not result.proteins.empty:
+        for col in ("protein_group", "proteins"):
+            if col in result.proteins.columns:
+                for val in result.proteins[col].dropna().astype(str).tolist():
+                    seen.add(val)
+                    for tok in val.split(";"):
+                        seen.add(tok)
+                        pp = tok.split("|")
+                        if len(pp) >= 3:
+                            seen.add(pp[1])
+    if fasta_path is not None:
+        result.diagnostics["fasta"] = str(fasta_path)
+        if not seen:
+            return
+        fg_all, fd_all = read_fasta_gene_map(fasta_path)
+        pg_sub = {k: v for k, v in fg_all.items() if k in seen}
+        pd_sub = {k: v for k, v in fd_all.items() if k in seen}
+        result.diagnostics["protein_genes"] = pg_sub
+        if pd_sub:
+            result.diagnostics["protein_descriptions"] = pd_sub
+    elif lib_obj is not None and lib_obj.protein_genes:
+        lg_sub = {k: v for k, v in lib_obj.protein_genes.items() if (not seen or k in seen)}
+        if lg_sub:
+            result.diagnostics["protein_genes"] = lg_sub
 
 
 def export_own_library(source: CupellaResult | SpectralLibrary, tsv_path: str | Path) -> Path:

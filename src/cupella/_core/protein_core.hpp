@@ -84,11 +84,14 @@ inline std::vector<std::vector<int32_t>> proteins_of_neighbours(const PeptidePro
                 if (table[at].hash != hash || o == r || !(best_score[observed[o]] > best_score[observed[r]])) continue;
                 const std::string& t = sequence[o];
                 if (t.size() != s.size() || t.compare(0, i, s, 0, i) != 0 || t.compare(i + 1, std::string::npos, s, i + 1, std::string::npos) != 0) continue;
-                all.insert(all.end(), map.protein + map.offset[observed[o]], map.protein + map.offset[observed[o] + 1]);
+                const int64_t o_beg = map.offset[observed[o]], o_end = map.offset[observed[o] + 1];
+                all.reserve(all.size() + static_cast<size_t>(std::max<int64_t>(0, o_end - o_beg)));
+                for (int64_t k = o_beg; k < o_end; ++k) all.push_back(map.protein[k]);
             }
         });
         if (all.empty()) continue;
-        all.insert(all.end(), map.protein + own, map.protein + own_end);
+        all.reserve(all.size() + static_cast<size_t>(std::max<int64_t>(0, own_end - own)));
+        for (int64_t k = own; k < own_end; ++k) all.push_back(map.protein[k]);
         std::sort(all.begin(), all.end());
         all.erase(std::unique(all.begin(), all.end()), all.end());
         if (static_cast<int64_t>(all.size()) <= own_end - own) all.clear();

@@ -46,7 +46,7 @@ def test_parse_modifications_ext_builtin_custom_and_errors() -> None:
         "Succinyl@K:+100.016044", "static:SILAC_K8@K:+8.014199", "TMT10",
     ])
     assert ox is True and ph is False and cb is True and tk == "tmt10"
-    assert len(cv) == 4 and cv[0] == (1, "", 42.010565) and cv[2] == (1, "Q", -17.026549)
+    assert len(cv) == 4 and cv[0] == (3, "", 42.010565) and cv[2] == (1, "Q", -17.026549)
     assert ("K", 229.162932) in cs and ("N-term", 229.162932) in cs and ("K", 8.014199) in cs
 
     for bad in (["BogusMod"], ["Bad@K:notanumber"], ["Zero@K:0.0"], ["Huge@K:9999"], ["BadRes@XZ:+10.0"], ["TMT10", "TMTpro"]):

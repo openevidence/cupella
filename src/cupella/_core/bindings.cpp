@@ -664,12 +664,14 @@ struct ParsedRun {
     std::string_view mseq;
     std::string_view strip;
     std::string_view prot;
+    std::string_view gene;
     double pmz = 0.0;
     double irt = 0.0;
     double mob = std::numeric_limits<double>::quiet_NaN();
     int32_t z = 0;
     bool has_strip = false;
     bool has_prot = false;
+    bool has_gene = false;
     size_t frag_start = 0;
     size_t frag_count = 0;
     uint16_t chunk_id = 0;
@@ -758,12 +760,13 @@ static py::object load_tsv_library_mmap_cpp(
     const int c_strip = pick_opt({"strippedpeptide", "peptidesequence"});
     const int c_irt = pick_opt({"normalizedretentiontime", "tr_recalibrated", "irt", "rt"});
     const int c_prot = pick_opt({"proteinid", "proteinname", "protein.ids", "uniprotid", "proteins", "protein"});
+    const int c_gene = pick_opt({"genes", "genename", "genenames", "gene", "gene_name", "gene.name"});
     const int c_decoy = pick_opt({"decoy"});
     const int c_ftype = pick_opt({"fragmenttype", "fragmentiontype", "fragment_type"});
     const int c_fnum = pick_opt({"fragmentseriesnumber", "fragmentnumber", "fragment_number"});
     const int c_fz = pick_opt({"fragmentcharge", "fragment_charge"});
     const int c_mob = pick_opt({"precursorionmobility", "ionmobility", "ion_mobility", "mobility", "precursor_mobility"});
-    int max_col = std::max({c_pmz, c_fmz, c_fint, c_z, c_mseq, c_strip, c_irt, c_prot, c_decoy, c_ftype, c_fnum, c_fz, c_mob});
+    int max_col = std::max({c_pmz, c_fmz, c_fint, c_z, c_mseq, c_strip, c_irt, c_prot, c_gene, c_decoy, c_ftype, c_fnum, c_fz, c_mob});
 
     const size_t body_start = (h_end < fsize) ? (h_end + 1) : fsize;
     if (body_start >= fsize || max_frags_per_prec <= 0) {
@@ -936,15 +939,19 @@ static py::object load_tsv_library_mmap_cpp(
                     rr.mob = mob;
                     if (c_strip >= 0) { rr.strip = fields[static_cast<size_t>(c_strip)]; rr.has_strip = true; }
                     if (c_prot >= 0) { rr.prot = fields[static_cast<size_t>(c_prot)]; rr.has_prot = true; }
+                    if (c_gene >= 0) { rr.gene = fields[static_cast<size_t>(c_gene)]; rr.has_gene = true; }
                     std::string& kept = text.emplace_back();
-                    kept.reserve(rr.mseq.size() + rr.strip.size() + rr.prot.size());
+                    kept.reserve(rr.mseq.size() + rr.strip.size() + rr.prot.size() + rr.gene.size());
                     kept.append(rr.mseq);
                     if (rr.has_strip) kept.append(rr.strip);
                     if (rr.has_prot) kept.append(rr.prot);
+                    if (rr.has_gene) kept.append(rr.gene);
                     const std::string_view view(kept);
-                    rr.mseq = view.substr(0, rr.mseq.size());
-                    if (rr.has_strip) rr.strip = view.substr(rr.mseq.size(), rr.strip.size());
-                    if (rr.has_prot) rr.prot = view.substr(rr.mseq.size() + rr.strip.size());
+                    size_t off_v = 0;
+                    rr.mseq = view.substr(off_v, rr.mseq.size()); off_v += rr.mseq.size();
+                    if (rr.has_strip) { rr.strip = view.substr(off_v, rr.strip.size()); off_v += rr.strip.size(); }
+                    if (rr.has_prot) { rr.prot = view.substr(off_v, rr.prot.size()); off_v += rr.prot.size(); }
+                    if (rr.has_gene) { rr.gene = view.substr(off_v, rr.gene.size()); }
                     rr.frag_start = frags.size();
                     rr.frag_count = 1;
                     rr.chunk_id = static_cast<uint16_t>(ck);
@@ -963,7 +970,7 @@ static py::object load_tsv_library_mmap_cpp(
 
     // Merge all runs across chunks (deduplicating split boundary runs & any interleaved runs)
     BuiltDecoyLib built;
-    std::vector<std::string> tgt_mseq, tgt_prot;
+    std::vector<std::string> tgt_mseq, tgt_prot, tgt_gene;
     std::vector<double> tgt_mob;
     bool empty_after_decoy = false;
     {
@@ -1039,6 +1046,7 @@ static py::object load_tsv_library_mmap_cpp(
             std::vector<std::string> tgt_seq(ng);
             tgt_mseq.resize(ng);
             tgt_prot.resize(ng);
+            if (c_gene >= 0) tgt_gene.resize(ng);
             std::vector<double> tgt_pmz(ng), tgt_irt(ng);
             if (c_mob >= 0) tgt_mob.assign(ng, std::numeric_limits<double>::quiet_NaN());
             std::vector<int32_t> tgt_z(ng);
@@ -1074,6 +1082,7 @@ static py::object load_tsv_library_mmap_cpp(
                     else tgt_seq[i] = strip_mod_seq_sv(h.mseq);
                     if (h.has_prot) tgt_prot[i].assign(h.prot.data(), h.prot.size());
                     else tgt_prot[i] = "UNKNOWN";
+                    if (c_gene >= 0 && h.has_gene) tgt_gene[i].assign(h.gene.data(), h.gene.size());
                     tgt_pmz[i] = h.pmz;
                     tgt_z[i] = h.z;
                     tgt_irt[i] = h.irt;
@@ -1190,6 +1199,16 @@ static py::object load_tsv_library_mmap_cpp(
     d["pep_seq"] = std::move(peptides);
     d["mod_seq"] = std::move(modified);
     d["proteins"] = std::move(proteins);
+    if (c_gene >= 0) {
+        py::dict pg_map;
+        for (size_t i = 0; i < tgt_prot.size(); ++i) {
+            if (!tgt_gene[i].empty() && !tgt_prot[i].empty()) {
+                py::str pk(tgt_prot[i]);
+                if (!pg_map.contains(pk)) pg_map[pk] = py::str(tgt_gene[i]);
+            }
+        }
+        if (pg_map.size() > 0) d["protein_genes"] = std::move(pg_map);
+    }
     return d;
 #endif
 }

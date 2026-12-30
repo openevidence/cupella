@@ -64,6 +64,59 @@ def read_fasta(path: str | Path) -> tuple[list[str], list[str]]:
     return names, seqs
 
 
+def _expand_protein_gene_map(raw_map: dict[str, str]) -> dict[str, str]:
+    """Index explicit protein->gene mappings under full protein group, first member, and UniProt accession."""
+    out: dict[str, str] = {}
+    for prot_s, gene_s in raw_map.items():
+        gs = str(gene_s).strip()
+        ps = str(prot_s).strip()
+        if not gs or not ps or gs.lower() in ("nan", "none"):
+            continue
+        out.setdefault(ps, gs)
+        first = ps.split(";")[0]
+        if first:
+            out.setdefault(first, gs)
+            pp = first.split("|")
+            if len(pp) >= 3 and pp[1]:
+                out.setdefault(pp[1], gs)
+    return out
+
+
+def read_fasta_gene_map(path: str | Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Parse canonical UniProt GN= gene names and protein descriptions from FASTA (.fasta or .fasta.gz) headers."""
+    p = Path(path)
+    if not p.is_file():
+        return {}, {}
+    genes: dict[str, str] = {}
+    descs: dict[str, str] = {}
+    with p.open("rb") as fb:
+        is_gz = fb.read(2) == b"\x1f\x8b"
+    opener = (lambda: gzip.open(p, "rt", encoding="utf-8", errors="replace")) if (is_gz or p.name.lower().endswith(".gz")) else (lambda: p.open("r", encoding="utf-8", errors="replace"))
+    with opener() as f:
+        for ln in f:
+            if not ln.startswith(">"):
+                continue
+            hdr = ln[1:].strip()
+            if not hdr:
+                continue
+            parts = hdr.split(None, 1)
+            tok = parts[0]
+            rest = parts[1] if len(parts) > 1 else ""
+            if not rest:
+                continue
+            m_gn = re.search(r"\bGN=([^\s]+)", rest)
+            desc = re.split(r"\s+(?:OS|OX|GN|PE|SV)=", rest, maxsplit=1)[0].strip()
+            acc = tok.split("|")[1] if len(tok.split("|")) >= 3 else tok
+            if m_gn:
+                gn = m_gn.group(1)
+                genes[tok] = gn
+                genes[acc] = gn
+            if desc:
+                descs[tok] = desc
+                descs[acc] = desc
+    return genes, descs
+
+
 def strip_mod_seq(mod_seq: str) -> str:
     return re.sub(r"\[[^\]]*\]|\([^)]*\)", "", mod_seq).replace("_", "")
 
@@ -118,6 +171,7 @@ class SpectralLibrary:
     forms: tuple[np.ndarray, np.ndarray] | None = None  # number and traits of the peptide form of every entry (own_library.form_keys)
     mobility: np.ndarray | None = None  # (n_prec,) float64: ion mobility 1/K0; NaN if not known. For a pair, that of its target counts
     mobility_sigma: float | None = None  # how far mobilities in the run at hand are from these, if that is known
+    protein_genes: dict[str, str] | None = None  # explicit library Genes mapping (used when FASTA metadata is absent)
 
 
 
@@ -238,6 +292,7 @@ def load_tsv_library(
             frag_int=fast["frag_int"],
             stratum=_pair_mod_strata_from_mod_seq(fast["mod_seq"], fast["pair_id"], fast["decoy_rank"]),
             mobility=fast.get("mobility"),
+            protein_genes=_expand_protein_gene_map(fast["protein_genes"]) if fast.get("protein_genes") else None,
         )
     pq_df: pd.DataFrame | None = None
     if is_parquet:
@@ -266,6 +321,7 @@ def load_tsv_library(
     c_strip = col_map.get("strippedpeptide") or col_map.get("peptidesequence")
     c_irt = next((col_map[o] for o in ("normalizedretentiontime", "tr_recalibrated", "irt", "rt") if o in col_map), None)
     c_prot = next((col_map[o] for o in ("proteinid", "proteinname", "protein.ids", "uniprotid", "proteins", "protein") if o in col_map), None)
+    c_gene = next((col_map[o] for o in ("genes", "genename", "genenames", "gene", "gene_name", "gene.name") if o in col_map), None)
     c_decoy = next((col_map[o] for o in ("decoy",) if o in col_map), None)
     c_ftype = next((col_map[o] for o in ("fragmenttype", "fragmentiontype", "fragment_type") if o in col_map), None)
     c_fnum = next((col_map[o] for o in ("fragmentseriesnumber", "fragmentnumber", "fragment_number") if o in col_map), None)
@@ -273,7 +329,7 @@ def load_tsv_library(
     c_mob = next((col_map[o] for o in ("precursorionmobility", "ionmobility", "ion_mobility", "mobility", "precursor_mobility") if o in col_map), None)
 
     need_cols = [c_pmz, c_fmz, c_fint, c_z, c_mseq]
-    for opt_c in (c_strip, c_irt, c_prot, c_decoy, c_ftype, c_fnum, c_fz, c_mob):
+    for opt_c in (c_strip, c_irt, c_prot, c_gene, c_decoy, c_ftype, c_fnum, c_fz, c_mob):
         if opt_c is not None:
             need_cols.append(opt_c)
 
@@ -451,6 +507,15 @@ def load_tsv_library(
         raw_m = pd.to_numeric(pd.Series(cols[c_mob][starts]), errors="coerce").to_numpy(dtype=np.float64)
         tgt_mob = np.where(raw_m > 0.0, raw_m, np.nan)
     tgt_prot = [str(v) for v in cols[c_prot][starts].tolist()] if c_prot is not None else ["UNKNOWN"] * n_tgt
+    lib_gene_map: dict[str, str] | None = None
+    if c_gene is not None:
+        raw_g: dict[str, str] = {}
+        for pr_v, gn_v in zip(tgt_prot, cols[c_gene][starts].tolist()):
+            if pd.notna(gn_v):
+                gs = str(gn_v).strip()
+                if gs and pr_v not in raw_g:
+                    raw_g[pr_v] = gs
+        lib_gene_map = _expand_protein_gene_map(raw_g) or None
 
     fmz = fmz_raw if keep_idx is None else np.ascontiguousarray(fmz_raw[keep_idx], dtype=np.float64)
     fint = fint_raw if keep_idx is None else np.ascontiguousarray(fint_raw[keep_idx], dtype=np.float32)
@@ -505,6 +570,7 @@ def load_tsv_library(
         frag_int=out["frag_int"],
         stratum=_pair_mod_strata_from_mod_seq(mseq_l, out["pair_id"], out["decoy_rank"]),
         mobility=(tgt_mob[out["orig_tgt_idx"]] if tgt_mob is not None else None),
+        protein_genes=lib_gene_map,
     )
 
 
