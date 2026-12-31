@@ -1,5 +1,7 @@
 # CUPELLA
 
+Part of [Panbiota](https://github.com/openevidence/panbiota) — OpenEvidence's open-source computational biology stack.
+
 Peptide, protein, and phosphosite search and quantification for mass spectrometry proteomics, with zero dataset-specific tuning knobs.
 
 CUPELLA runs one unified C++20 and Python engine across data-dependent acquisition (DDA), data-independent acquisition (DIA), library-free DIA, 4D Bruker timsTOF ion-mobility data, and isobaric TMT experiments on standard CPUs.
