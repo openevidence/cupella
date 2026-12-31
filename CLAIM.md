@@ -3,10 +3,11 @@
 - **Base Release:** `openevidence/cupella` `v0.19.0` (`7f66ca68242afe0036fa1f87a76934a635dcc920`, `src_sha256 = 75bc273857e80e49e79332c2f7170cbd20640ebbbf4c528598f275a4bb2c3f1b`)
 - **Frozen `HEAD:src`:** `65dd1fa6946b5f06aa4b2f010d64001e66df5504` (`56` files under `src/`: `23` Python modules, `33` C++20 `_core` headers/sources)
 - **Frozen `src_sha256`:** `f4ac8c1e6a7fe7be70e2e7a919e692dddf810459d77293306ad255a2269d9f69`
-- **Zero-Drift Core Parity (Paired `v0.19.0` vs `v0.20.1` on exact locked trees, 60-vCPU Spot):**
+- **Zero-Drift Core Parity (Paired `v0.19.0` vs `v0.20.1` on exact locked trees, 60-vCPU Linux workstation):**
   - *E. coli* DIA (`AIF_Ecoli_01.mzML + ecoli_entrap.fasta`): **`13,204 == 13,204`** 1% precursors, **`1,601 == 1,601`** 1% protein groups, **`28 == 28`** entrapments.
   - *E. coli* DDA (`pxd028735_dda_ecoli_01.mzML + ecoli_entrap_foreign.fasta`): **`46,316 == 46,316`** 1% PSMs, **`1,490 == 1,490`** 1% protein groups, **`545 == 545`** entrapments.
   - Human HeLa Astral DIA (`LFQ_Astral_DIA_15min_50ng_Human_01.mzML + human_entrap_foreign.fasta`, 60 threads): **`97,066 == 97,066`** 1% precursors, **`7,088 == 7,088`** 1% protein groups, **`775 == 775`** entrapments.
+  - *Foreign-species entrapment note:* Raw foreign-species counts above (e.g., `545 / 46,316 = 1.18%` raw *E. coli* + *Arabidopsis* foreign FASTA) reflect unadjusted foreign-to-target database ratios (`r`) and conserved bacterial/chloroplast peptide homology, distinct from the Wen-shuffled `< 1%` precursor and PSM entrapment error reported across all 21 datasets in `README.md`.
   - Panbiota `.pbx` canaries (`60` threads): `PXD020586.pbx` **`415 == 415`** 1% DA proteins (`0.0` ref diff, `norm_s = 0.437 s`, `da_s = 0.3677 s`), `PXD086832.pbx` **`11 == 11`** 1% DA proteins (`0.0` ref diff, `norm_s = 0.0196 s`, `da_s = 0.0070 s`), `10,000 × 500` cohort `delayed_normalize_runs` `0.587 s` with `0.0` `1t == 60t` diff.
 - **Verified Surgical Bugfixes (`0.20.1`):**
   - **Live DDA DIA-NN / MSstats Export (`pxd028735_dda_ecoli_01.mzML`):** `46,316` target PSMs collapsed to **`13,651`** unique `(Run, Precursor.Id)` rows (`0` duplicates), **`13,630`** non-zero MS1 `Precursor.Quantity` and `msstats.csv` `Intensity` rows, strict `(run, mod_sequence, charge)` join with `0.0` unmodified-to-modified bleed, canonical FASTA `GN=` gene names (strictly blank `""` when `GN=` is absent), explicit library `Genes` preserved in library-only DIA, and blank uncomputed `PEP`.

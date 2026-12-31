@@ -3270,8 +3270,8 @@
     },
     {
       "name": "workflow.quant_500run_60core.total_s",
-      "base": 2.551,
-      "head": 2.551,
+      "base": 2.964,
+      "head": 2.98,
       "higher_is_better": false,
       "unit": "s"
     },
