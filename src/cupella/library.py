@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import io
 import os
 import tempfile
 import re
@@ -59,8 +60,8 @@ def read_fasta(path: str | Path) -> tuple[list[str], list[str]]:
     if cur_name is not None:
         names.append(cur_name)
         seqs.append("".join(buf).upper())
-    if not names:
-        raise ValueError(f"FASTA file contains zero sequences: {p}")
+    if not names or not any(s for s in seqs):
+        raise ValueError(f"FASTA file contains zero non-empty protein sequences: {p}")
     return names, seqs
 
 
@@ -262,6 +263,11 @@ def load_tsv_library(
     """Fast deterministic single-pass loader for DIA-NN / OpenSWATH / AlphaDIA TSV spectral libraries."""
     from . import _cupella_ext as ext
 
+    if isinstance(decoy_seed, bool) or not isinstance(decoy_seed, (int, np.integer)):
+        raise ValueError(f"decoy_seed must be an integer in [0, 2**64 - 1], got {decoy_seed!r}")
+    seed_i = int(decoy_seed)
+    if seed_i < 0 or seed_i >= (1 << 64):
+        raise ValueError(f"decoy_seed must lie in [0, 2**64 - 1] (got {seed_i})")
     p = Path(path)
     if not p.is_file():
         raise FileNotFoundError(f"Spectral library not found: {p}")
@@ -270,12 +276,16 @@ def load_tsv_library(
         magic4 = fb.read(4)
     is_parquet = low_name.endswith(".parquet") or magic4 == b"PAR1"
     is_gzip = low_name.endswith(".gz") or magic4[:2] == b"\x1f\x8b"
-    fast = None if (is_parquet or is_gzip) else ext.load_tsv_library_mmap(str(p), int(n_decoys_per_target), int(max_frags_per_prec), int(n_threads), int(decoy_seed) & 0xFFFFFFFFFFFFFFFF)
+    fast = None if (is_parquet or is_gzip) else ext.load_tsv_library_mmap(str(p), int(n_decoys_per_target), int(max_frags_per_prec), int(n_threads), seed_i)
     if fast is not None:
         if fast.get("empty", False):
             return SpectralLibrary(0, n_decoys_per_target, np.array([]), np.array([], np.int32), np.array([]),
                                    np.array([], np.int32), np.array([], np.int32), [], [], [],
                                    np.array([0], np.int64), np.array([]), np.array([], np.float32))
+        if len(fast["frag_int"]) > 0 and not bool(np.any(np.asarray(fast["frag_int"]) > 0.0)):
+            raise ValueError(
+                f"Spectral library contains zero valid transitions (no positive finite intensities): {p}"
+            )
         return SpectralLibrary(
             n_prec=len(fast["pep_seq"]),
             n_decoys_per_target=int(n_decoys_per_target),
@@ -388,14 +398,36 @@ def load_tsv_library(
                                    np.array([], np.int32), np.array([], np.int32), [], [], [],
                                    np.array([0], np.int64), np.array([]), np.array([], np.float32))
 
+    pmz_num = pd.to_numeric(pd.Series(cols[c_pmz]), errors="coerce").to_numpy(dtype=np.float64)
+    fmz_num = pd.to_numeric(pd.Series(cols[c_fmz]), errors="coerce").to_numpy(dtype=np.float64)
+    fint_num = pd.to_numeric(pd.Series(cols[c_fint]), errors="coerce").to_numpy(dtype=np.float64)
+    z_num = pd.to_numeric(pd.Series(cols[c_z]), errors="coerce").to_numpy(dtype=np.float64)
+    valid_t = (
+        np.isfinite(pmz_num) & (pmz_num > 0.0)
+        & np.isfinite(fmz_num) & (fmz_num > 0.0)
+        & np.isfinite(fint_num) & (fint_num >= 0.0)
+        & np.isfinite(z_num) & (z_num >= 1.0)
+    )
+    if not bool((valid_t & (fint_num > 0.0)).any()):
+        raise ValueError(
+            f"Spectral library contains zero valid transitions (all rows had non-finite or non-positive m/z, intensity, or charge): {p}"
+        )
+    if not bool(valid_t.all()):
+        cols = {k: v[valid_t] for k, v in cols.items()}
+        pmz_num = pmz_num[valid_t]
+        fmz_num = fmz_num[valid_t]
+        fint_num = fint_num[valid_t]
+        z_num = z_num[valid_t]
+        n_rows = int(valid_t.sum())
+    cols[c_pmz] = pmz_num
     mseq_raw = cols[c_mseq]
     if mseq_raw.dtype.kind not in ("O", "U", "S"):
         mseq_raw = mseq_raw.astype(str)
-    z_raw = np.asarray(cols[c_z], dtype=np.int32)
-    fmz_raw = np.asarray(cols[c_fmz], dtype=np.float64)
-    fint_raw = np.maximum(0.0, np.asarray(cols[c_fint], dtype=np.float32))
+    z_raw = z_num.astype(np.int32)
+    fmz_raw = fmz_num
+    fint_raw = np.maximum(0.0, fint_num.astype(np.float32))
     # Preserve raw intensity sign/value for exact tie ordering (matches previous pandas sort on c_fint)
-    fint_sort = np.asarray(cols[c_fint], dtype=np.float64)
+    fint_sort = fint_num
 
     # Fast path when transitions of each (mod_seq, charge) are already stored contiguously (standard TSVs)
     if n_rows > 1:
@@ -546,7 +578,7 @@ def load_tsv_library(
     # Filter out sequences with non-standard AA cleanly (C++ also checks, keep aligned)
     out = ext.expand_library_with_decoys(
         tgt_seq, tgt_pmz, tgt_z, tgt_irt, foff, fmz, fint, ftype, fnum, fz,
-        int(n_decoys_per_target), int(n_threads), int(decoy_seed) & 0xFFFFFFFFFFFFFFFF,
+        int(n_decoys_per_target), int(n_threads), seed_i,
     )
     oidx = out["orig_tgt_idx"].tolist()
     dr_l = out["decoy_rank"].tolist()
@@ -677,9 +709,10 @@ def write_tsv_library(lib: SpectralLibrary, path: str | Path) -> Path:
         "ModifiedPeptideSequence\tStrippedPeptide\tProteinId\t"
         "ProductMz\tLibraryIntensity\tFragmentType\tFragmentSeriesNumber\tFragmentCharge"
     ) + ("\n" if lib.mobility is None else "\tPrecursorIonMobility\n")
+    use_gz = out.name.lower().endswith(".gz")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=str(out.parent))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+        def _write_rows(f: Any) -> None:
             f.write(header)
             t_idxs = np.flatnonzero(np.asarray(lib.decoy_rank, dtype=np.int32) == 0).tolist()
             fcodes = lib.frag_code
@@ -722,6 +755,15 @@ def write_tsv_library(lib: SpectralLibrary, path: str | Path) -> Path:
                     buf.clear()
             if buf:
                 f.write("".join(buf))
+
+        if use_gz:
+            with os.fdopen(fd, "wb") as raw_f:
+                with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, mtime=0) as gz_f:
+                    with io.TextIOWrapper(gz_f, encoding="utf-8", newline="") as f:
+                        _write_rows(f)
+        else:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+                _write_rows(f)
         os.replace(tmp_name, out)
     except Exception:
         try:

@@ -793,7 +793,7 @@ def test_pbx_http_range_url_roundtrip(tmp_path: Path) -> None:
 
 def test_pbx_v1_contract_hardening_hostile_0x80000005_oob_and_held_back_blocks():
     """Verify frozen PBX1 v1 contract: hostile 0x80000005 shapes/CSR gaps raise PbxError,
-    all 7 held-back blocks (prefixed & unprefixed) + meta.tools.rheon are stripped,
+    all 7 held-back blocks (prefixed & unprefixed) + meta.flow are stripped,
     and cell_mask filtering preserves NaN missingness."""
     from cupella._pbx import HELD_BACK_BLOCKS, PbxError, _decode_array, _decode_shard
 
@@ -1154,24 +1154,22 @@ def test_pbx_hostile_fuzzer_20_cases_clean_errors_and_zero_fd_leaks(tmp_path: Pa
     with pytest.raises(PbxError, match="200"):
         _HttpRangeSource("https://example.org/test.pbx").read(0, 1024)
 
-    # 21. All 7 held-back blocks (both cell/-prefixed & unprefixed) + rheon_* + meta.tools.rheon stripped!
+    # 21. All 7 held-back blocks (both cell/-prefixed & unprefixed) + meta.flow stripped!
     held_names = [
         "cell/pseudotime", "pseudotime", "cell/flow", "flow", "cell/branch", "branch",
         "cell/fates", "fates", "cell/fate_entropy", "fate_entropy",
         "cell/cyclic_phase", "cyclic_phase", "cell/growth_rate", "growth_rate",
-        "rheon_velocity", "X_rheon_latent",
     ]
     p21 = _make_raw_pbx_with_custom_dir(
         tmp_path / "held_back.pbx",
         {
-            "meta": {"modality": "proteomics", "flow": {"k": 1}, "tools": {"rheon": {"v": 1}, "cupella": {"v": "0.19.0"}}},
+            "meta": {"modality": "proteomics", "flow": {"k": 1}, "tools": {"cupella": {"v": "0.19.0"}}},
             "blocks": [{"name": nm, "offset": 0, "size": 0, "raw": 0, "codec": 0, "crc": 0, "arrays": []} for nm in held_names],
         },
     )
     with PbxReader(p21) as r:
         assert r.blocks == {}
         assert "flow" not in r.meta
-        assert "rheon" not in r.meta.get("tools", {})
         assert "cupella" in r.meta.get("tools", {})
 
     assert _open_fds() == fd_before

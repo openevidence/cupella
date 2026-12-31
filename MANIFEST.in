@@ -1,4 +1,7 @@
-include LICENSE NOTICE README.md METHOD.md CLAIM.md CHANGELOG.md CITATION.cff pyproject.toml setup.py
+include LICENSE NOTICE README.md METHOD.md CHANGELOG.md CITATION.cff pyproject.toml setup.py
+include benchmarks/reproduce_public.py
 recursive-include src/cupella/_core *.hpp *.cpp
-global-exclude __pycache__ *.py[cod] *.so *.dylib *.dll *.pyd
 recursive-include tests *.py
+prune figures
+exclude CLAIM.md
+global-exclude __pycache__ *.py[cod] *.so *.dylib *.dll *.pyd

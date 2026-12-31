@@ -1,8 +1,11 @@
-"""Command-line interface for CUPELLA (OnCourse atomic writes, Exits 0/2)."""
+"""Command-line interface for CUPELLA (atomic writes, Exits 0/2)."""
 
 from __future__ import annotations
 
 import argparse
+import gzip
+import importlib.util
+import io
 import json
 import os
 import sys
@@ -10,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 from ._pbx import PbxError
+from .export import parse_export_formats
 
 from . import (
     __version__,
@@ -24,11 +28,19 @@ def _atomic_write_json(path: Path, payload: dict) -> None:
     if path.is_symlink():
         raise ValueError(f"Refusing to overwrite symlink: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
+    use_gz = path.name.lower().endswith(".gz")
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2, allow_nan=False)
-            f.write("\n")
+        if use_gz:
+            with os.fdopen(fd, "wb") as raw_f:
+                with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, mtime=0) as gz_f:
+                    with io.TextIOWrapper(gz_f, encoding="utf-8", newline="") as f:
+                        json.dump(payload, f, indent=2, allow_nan=False)
+                        f.write("\n")
+        else:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, allow_nan=False)
+                f.write("\n")
         os.replace(tmp, path)
     except Exception:
         try:
@@ -42,10 +54,17 @@ def _atomic_write_tsv(path: Path, df) -> None:
     if path.is_symlink():
         raise ValueError(f"Refusing to overwrite symlink: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
+    use_gz = path.name.lower().endswith(".gz")
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            df.to_csv(f, sep="\t", index=False, na_rep="")
+        if use_gz:
+            with os.fdopen(fd, "wb") as raw_f:
+                with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, mtime=0) as gz_f:
+                    with io.TextIOWrapper(gz_f, encoding="utf-8", newline="") as f:
+                        df.to_csv(f, sep="\t", index=False, na_rep="")
+        else:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                df.to_csv(f, sep="\t", index=False, na_rep="")
         os.replace(tmp, path)
     except Exception:
         try:
@@ -53,6 +72,18 @@ def _atomic_write_tsv(path: Path, df) -> None:
         except OSError:
             pass
         raise
+
+
+def _is_parquet_path(path: Path) -> bool:
+    if path.name.lower().endswith(".parquet"):
+        return True
+    if path.is_file():
+        try:
+            with path.open("rb") as fb:
+                return fb.read(4) == b"PAR1"
+        except OSError:
+            return False
+    return False
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -131,6 +162,16 @@ def main(argv: list[str] | None = None) -> int:
         args.cmd = args.pbx_cmd
     if args.cmd == "search":
         try:
+            if args.out == "-":
+                raise ValueError("search --out must be an output directory path, not '-'")
+            if args.export:
+                parse_export_formats(args.export)
+            if args.h5ad and importlib.util.find_spec("anndata") is None:
+                raise ImportError("Writing --h5ad requires optional dependency `anndata` (`pip install anndata`).")
+            if args.library and _is_parquet_path(Path(args.library)) and importlib.util.find_spec("pyarrow") is None:
+                raise ImportError(
+                    f"Reading .parquet spectral library {Path(args.library).name!r} requires `pyarrow` (`pip install pyarrow`)."
+                )
             res = search(
                 args.spectra,
                 args.fasta,
@@ -156,21 +197,29 @@ def main(argv: list[str] | None = None) -> int:
                 exported = res.export_own_library(args.save_library)
                 res.diagnostics["saved_library_path"] = str(exported)
                 _atomic_write_json(out_dir / "diagnostics.json", res.diagnostics)
-        except (PbxError, FileNotFoundError, ValueError, RuntimeError, OSError) as exc:
+        except (PbxError, FileNotFoundError, ValueError, RuntimeError, OSError, ImportError) as exc:
             sys.stderr.write(f"cupella error: {exc}\n")
             return 2
         return 0
 
     if args.cmd == "normalize":
         try:
+            if args.out == "-" and args.shifts == "-":
+                raise ValueError("Cannot write both --out and --shifts to stdout ('-')")
             norm_df, shifts = delayed_normalize_runs(
                 args.pbx,
                 require_proteomics=not args.allow_non_proteomics,
             )
-            _atomic_write_tsv(Path(args.out), norm_df.reset_index())
+            if args.out == "-":
+                norm_df.reset_index().to_csv(sys.stdout, sep="\t", index=False, na_rep="")
+            else:
+                _atomic_write_tsv(Path(args.out), norm_df.reset_index())
             if args.shifts:
-                _atomic_write_json(Path(args.shifts), shifts)
-        except (PbxError, FileNotFoundError, ValueError, RuntimeError, OSError) as exc:
+                if args.shifts == "-":
+                    sys.stdout.write(json.dumps(shifts, indent=2, allow_nan=False) + "\n")
+                else:
+                    _atomic_write_json(Path(args.shifts), shifts)
+        except (PbxError, FileNotFoundError, ValueError, RuntimeError, OSError, ImportError) as exc:
             sys.stderr.write(f"cupella error: {exc}\n")
             return 2
         return 0
@@ -181,11 +230,11 @@ def main(argv: list[str] | None = None) -> int:
                 args.pbx,
                 require_proteomics=not args.allow_non_proteomics,
             )
-            if args.out:
+            if args.out and args.out != "-":
                 _atomic_write_json(Path(args.out), summary)
             else:
                 sys.stdout.write(json.dumps(summary, indent=2, allow_nan=False) + "\n")
-        except (PbxError, FileNotFoundError, ValueError, RuntimeError, OSError) as exc:
+        except (PbxError, FileNotFoundError, ValueError, RuntimeError, OSError, ImportError) as exc:
             sys.stderr.write(f"cupella error: {exc}\n")
             return 2
         return 0
@@ -202,8 +251,11 @@ def main(argv: list[str] | None = None) -> int:
                 donor_col=args.donor_col,
                 require_proteomics=not args.allow_non_proteomics,
             )
-            _atomic_write_tsv(Path(args.out), diff_df.reset_index())
-        except (PbxError, FileNotFoundError, ValueError, RuntimeError, OSError) as exc:
+            if args.out == "-":
+                diff_df.reset_index().to_csv(sys.stdout, sep="\t", index=False, na_rep="")
+            else:
+                _atomic_write_tsv(Path(args.out), diff_df.reset_index())
+        except (PbxError, FileNotFoundError, ValueError, RuntimeError, OSError, ImportError) as exc:
             sys.stderr.write(f"cupella error: {exc}\n")
             return 2
         return 0

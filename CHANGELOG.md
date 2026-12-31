@@ -2,6 +2,14 @@
 
 All notable changes to CUPELLA are documented in this file.
 
+## [0.20.2] - 2026-12-31
+
+### Fixed
+- **Prebuilt stripped Linux & macOS OpenMP wheels (`publish.yml`, `setup.py`, `MANIFEST.in`, `engine.py`):** Upgraded PyPI publishing to `cibuildwheel` across `cp310`–`cp313` (`manylinux_2_28` `x86_64`/`aarch64` and `macos-15` `arm64`/`x86_64` with Homebrew `libomp`), added `-g0` + link-time stripping (`-Wl,-s` on Linux / `-Wl,-x` on macOS, cutting native `.so` size from `53.9 MiB` to `~3.3 MiB`), trimmed internal docs and figures from PyPI sdists (keeping tests for source-archive verification), and added an explicit `UserWarning` plus accurate `diagnostics["has_openmp"]` and effective `diagnostics["threads"] = 1` when built without OpenMP.
+- **DIA-NN phosphoproteomics export (`src/cupella/export.py`):** Joined localized `result.ptm_sites` (`site_prob`, `global_flr`/`lflr`) onto `report.tsv` (`PTM.Site.Confidence`, `PTM.Q.Value`) and left unmodified or non-localized rows blank (`NaN`) rather than `0.0`.
+- **Cysteine Carbamidomethyl `(UniMod:4)` & HUPO-PSI `mzIdentML 1.2.0` compliance (`src/cupella/export.py`, `src/cupella/engine.py`):** Emitted explicit `C(UniMod:4)` in DIA-NN/MSstats exports and `<Modification location="..." residues="C" monoisotopicMassDelta="57.021464">` in `results.mzid` when fixed carbamidomethyl is active, carried exact `prec_mz`/`calc_mass` on DIA `result.psms` for `< 1 ppm` internal mass consistency across DDA and DIA, preserved every accession in `;`-delimited multi-protein groups across `<DBSequence>`/`<PeptideEvidence>`/`<ProteinDetectionHypothesis>`, detected real `.mgf`/`.d`/`.mzML` `FileFormat` and `SpectrumIDFormat` CV terms, removed fictional `database.fasta` in library-only DIA, and expanded UniMod mass-delta resolution.
+- **Real `.gz` output, `--out -` stdout piping, & strict CLI/input validation (`src/cupella/cli.py`, `src/cupella/library.py`, `src/cupella/engine.py`, `src/cupella/tims.py`, `src/cupella/quant.py`, `src/cupella/_core/mzml_reader.hpp`, `src/cupella/_core/bindings.cpp`):** Wrote genuine gzip (`0x1f 0x8b`) streams for `.gz` outputs in `write_tsv_library`, `qc`, `normalize`, and `diff`; added `--out -` stdout piping across `.pbx` subcommands (zero literal `./-` files); checked optional `anndata`/`pyarrow` upfront and wrapped `sqlite3.Error` in `tims.py` for clean `rc = 2` exits; rejected `--threads <= 0`, out-of-range `--decoy-seed` (`< 0` or `>= 2**64`), empty-sequence FASTAs, all-NaN/Inf `.mzML` files, and all-NaN/Inf/non-positive-intensity spectral libraries; sanitized `±Inf -> NaN` in `delayed_normalize_runs`; emitted blank (`NaN`) for unquantified DDA precursors; moved `protein_genes`/`protein_descriptions` off `diagnostics.json` onto private result attributes; and removed remaining legacy metadata strings.
+
 ## [0.20.1] - 2026-12-30
 
 ### Fixed

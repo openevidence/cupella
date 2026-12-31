@@ -325,7 +325,10 @@ def test_p0_2_thread_default_no_16_cap_and_omp_num_threads(monkeypatch: pytest.M
     """Thread resolver must honor explicit threads > OMP_NUM_THREADS > host affinity/CPU count with zero 16-thread cap."""
     monkeypatch.setenv("OMP_NUM_THREADS", "64")
     assert engine._resolve_n_threads(None) == 64
-    assert engine._resolve_n_threads(0) == 64
+    with pytest.raises(ValueError, match="threads"):
+        engine._resolve_n_threads(0)
+    with pytest.raises(ValueError, match="threads"):
+        engine._resolve_n_threads(-5)
     assert engine._resolve_n_threads(8) == 8
 
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
@@ -913,14 +916,14 @@ def test_dda_export_diann_msstats_nonzero_quant_zero_dups_and_zero_cross_mod_ble
     assert float(ac_row["Precursor.Quantity"]) == pytest.approx(2.5e6)
     assert float(ac_row["Precursor.Normalised"]) == pytest.approx(2.5e6)
     unmod_q = float(rep.loc[rep["Modified.Sequence"] == "DLSVTPLYSQTEK", "Precursor.Quantity"].iloc[0])
-    phos_q = float(rep.loc[rep["Modified.Sequence"] == "DLS(UniMod:21)VT(UniMod:21)PLYSQTEK", "Precursor.Quantity"].iloc[0])
+    phos_q_raw = str(rep.loc[rep["Modified.Sequence"] == "DLS(UniMod:21)VT(UniMod:21)PLYSQTEK", "Precursor.Quantity"].iloc[0])
     assert unmod_q == pytest.approx(5.0e6)
-    assert phos_q == pytest.approx(0.0), f"Unmodified 5e6 bled onto modified form: {phos_q}"
+    assert phos_q_raw == "", f"Unquantified modified form must stay blank (NaN), not 0.0 or unmodified bleed: {phos_q_raw!r}"
 
     ms = pd.read_csv(p_ms)
     assert len(ms) == 3
     assert float(ms.loc[ms["PeptideSequence"] == "(UniMod:1)GDGPVQGIINFEQK", "Intensity"].iloc[0]) == pytest.approx(2.5e6)
-    assert float(ms.loc[ms["PeptideSequence"] == "DLS(UniMod:21)VT(UniMod:21)PLYSQTEK", "Intensity"].iloc[0]) == pytest.approx(0.0)
+    assert pd.isna(ms.loc[ms["PeptideSequence"] == "DLS(UniMod:21)VT(UniMod:21)PLYSQTEK", "Intensity"].iloc[0])
 
 
 def test_mzidentml_strict_psm_level_and_xsd_structure_dda_dia_and_empty(tmp_path: Path) -> None:

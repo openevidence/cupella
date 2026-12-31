@@ -3,6 +3,8 @@
 from __future__ import annotations
 import contextlib
 import gc
+import gzip
+import io
 import math
 import re
 
@@ -114,6 +116,8 @@ class CupellaResult:
     protein_errors: pd.DataFrame | None = None      # standard errors of `protein_matrix` (isobaric labels)
     precursors: pd.DataFrame | None = None          # of data-dependent runs: every precursor in every run in which it was identified or, known from others, found
     precursor_matrix: pd.DataFrame | None = None    # log2 normalized precursor matrix (Precursor.Id x run_id) for DIA runs
+    _protein_genes: dict[str, str] | None = field(default=None, repr=False)
+    _protein_descriptions: dict[str, str] | None = field(default=None, repr=False)
 
     def export_own_library(self, tsv_path: str | Path) -> Path:
         """Export the self-trained library-free DIA SpectralLibrary to a reusable TSV file."""
@@ -261,8 +265,16 @@ def _tsv_columns(df: pd.DataFrame, *, single: bool = False) -> list[Any] | None:
 def _atomic_write_tsv(path: Path, df: pd.DataFrame, n_threads: int = 0) -> None:
     if path.is_symlink():
         raise ValueError(f"Refusing to overwrite symlink: {path}")
+    use_gz = path.name.lower().endswith(".gz")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
+        if use_gz:
+            with os.fdopen(fd, "wb") as raw_f:
+                with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, mtime=0) as gz_f:
+                    with io.TextIOWrapper(gz_f, encoding="utf-8", newline="") as f:
+                        df.to_csv(f, sep="\t", index=False, lineterminator="\n")
+            os.replace(tmp_name, path)
+            return
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             names = [str(c) for c in df.columns]
             page = ext.tsv_page_rows(n_threads)
@@ -355,6 +367,29 @@ def _run_content_fingerprint(run: Any, meta: dict[str, Any]) -> tuple[tuple[Any,
     return fp, h64
 
 
+def _infer_library_implicit_carbam_c(library: SpectralLibrary) -> bool:
+    """Infer whether bare 'C' in library.mod_seq carries implicit fixed Carbamidomethyl (+57.0215 Da)
+    directly from the first unmodified C-containing target entry's precursor m/z."""
+    _aa_m = {
+        "G": 57.021463735, "A": 71.037113805, "S": 87.032028435, "P": 97.052763875,
+        "V": 99.068413945, "T": 101.047678505, "C": 103.009184505, "I": 113.084064015,
+        "L": 113.084064015, "N": 114.042927470, "D": 115.026943065, "Q": 128.058577540,
+        "K": 128.094963050, "E": 129.042593135, "M": 131.040484645, "H": 137.058911875,
+        "F": 147.068413945, "R": 156.101111050, "Y": 163.063328575, "W": 186.079312980,
+    }
+    pmz_lib = library.precursor_mz
+    for _li, _ms in enumerate(library.mod_seq):
+        if "C" in _ms and "(" not in _ms and "[" not in _ms and not _ms.startswith("DECOY_"):
+            if all(ch in _aa_m for ch in _ms):
+                _z = int(library.charge[_li])
+                if _z >= 1:
+                    _bare_mz = (sum(_aa_m[ch] for ch in _ms) + 18.010564684 + _z * 1.007276466621) / _z
+                    _cb_mz = _bare_mz + (_ms.count("C") * 57.021463735) / _z
+                    _obs_mz = float(pmz_lib[_li])
+                    return bool(abs(_obs_mz - _cb_mz) < abs(_obs_mz - _bare_mz))
+    return False
+
+
 def _dia_isomer_groups(library: SpectralLibrary) -> np.ndarray:
     """Lexicographic rank of the target's (sequence, charge, rounded mass) for each library row."""
     n = library.n_prec
@@ -437,26 +472,7 @@ def _compete_dia_fragments(
             strip_of[mr] = (np.searchsorted(s_lo, pmz_lib[p_sub], side="right") - 1).astype(np.int32)
     if strip is not None:
         strip_of = np.where(strip >= 0, strip, strip_of).astype(np.int32)
-    # Infer whether bare 'C' in library.mod_seq carries implicit fixed Carbamidomethyl (+57.0215 Da) directly
-    # from the first unmodified C-containing entry's precursor m/z (zero hardcoded library assumptions).
-    _default_carbam_c = False
-    _aa_m = {
-        "G": 57.021463735, "A": 71.037113805, "S": 87.032028435, "P": 97.052763875,
-        "V": 99.068413945, "T": 101.047678505, "C": 103.009184505, "I": 113.084064015,
-        "L": 113.084064015, "N": 114.042927470, "D": 115.026943065, "Q": 128.058577540,
-        "K": 128.094963050, "E": 129.042593135, "M": 131.040484645, "H": 137.058911875,
-        "F": 147.068413945, "R": 156.101111050, "Y": 163.063328575, "W": 186.079312980,
-    }
-    for _li, _ms in enumerate(library.mod_seq):
-        if "C" in _ms and "(" not in _ms and "[" not in _ms and not _ms.startswith("DECOY_"):
-            if all(ch in _aa_m for ch in _ms):
-                _z = int(library.charge[_li])
-                if _z >= 1:
-                    _bare_mz = (sum(_aa_m[ch] for ch in _ms) + 18.010564684 + _z * 1.007276466621) / _z
-                    _cb_mz = _bare_mz + (_ms.count("C") * 57.021463735) / _z
-                    _obs_mz = float(pmz_lib[_li])
-                    _default_carbam_c = abs(_obs_mz - _cb_mz) < abs(_obs_mz - _bare_mz)
-                    break
+    _default_carbam_c = _infer_library_implicit_carbam_c(library)
     # Positional PTM isomers share identical exact (unmodified sequence, charge, precursor m/z)
     # with Delta_m == 0 and are resolved downstream at PTM site localization. Do NOT collapse I/L:
     # I<->L variants are distinct genetic sequences (e.g. foreign orthologs) and must still compete!
@@ -890,7 +906,7 @@ class _DdaDatabase:
     ) -> None:
         _, enz_code, min_len, max_len, max_missed = enzyme
         self.displaced_decoys = displaced_decoys
-        self.decoy_seed = int(decoy_seed) & 0xFFFFFFFFFFFFFFFF
+        self.decoy_seed = _validate_decoy_seed(decoy_seed)
         max_var = 2 if (ox_m or phos or pala or cvar) else 0
         self._args = (
             names, seqs, min_len, max_len, max_missed, _N_DECOYS_PER_TARGET,
@@ -1446,6 +1462,7 @@ def _phospho_requests(
             "spec_idx": int(row.spec_idx),
             "scan_num": int(row.scan_num),
             "sequence": row.sequence,
+            "mod_sequence": getattr(row, "mod_sequence", row.sequence),
             "proteins": row.proteins,
             "is_target": bool(row.is_target),
             "pair_id": int(row.pair_id),
@@ -1808,7 +1825,10 @@ def _search_dda_pipeline(
         "cap_hit": not bool(res_diag.get("converged", True)),
         "fdr_target": float(fdr), "profile_spectra_centroided": int(sum(int(r.get("profile_spectra_centroided", 0)) for r in run_meta_rows)),
         "flr_target": float(flr),
+        "fixed_carbamidomethyl": bool(carbam),
     }
+    if cstat:
+        diag["static_modifications"] = [[str(r), float(mv)] for r, mv in cstat]
     if tmt_kit is not None:
         diag["labels"] = label_diag
     else:
@@ -4242,9 +4262,12 @@ def _search_dia_pipeline(
             e = rows["prec_idx"]
             pair, rank, peptide, _ = of_rows(e)
             cell = peptide * (m + 1) + rank.astype(np.int64)
+            pmz_e = np.asarray(library.precursor_mz[e], dtype=np.float64)
+            chg_e = library.charge[e]
+            cmass_e = (pmz_e - _MASS_PROTON) * chg_e.astype(np.float64)
             out: dict[str, Any] = {
                 "prec_idx": e, **{k: rows[k] for k in ("peak_rank", "apex_scan_idx", "rt_apex", "fwhm_scans", "run_idx")}, "run_id": np.array(run_ids, dtype=object)[rows["run_idx"]],
-                "pair_id": pair.astype(np.int32), "decoy_rank": rank, "is_target": rank == 0, "charge": library.charge[e], "irt": library.irt[e],
+                "pair_id": pair.astype(np.int32), "decoy_rank": rank, "is_target": rank == 0, "charge": chg_e, "prec_mz": pmz_e, "calc_mass": cmass_e, "irt": library.irt[e],
                 **{k: rows[k] for k in ("rt_z", "frag_med_ppm", "frag_mad_ppm", "ms1_ppm", "ms1_area", "xic_area", "rank_score", "base_score", "own_score", "score", "delta_rank_peak")},
             }
             if bool((rows["mobility"] > 0.0).any()):
@@ -4515,7 +4538,7 @@ def _build_dia_precursor_matrix(
 
 
 _EMPTY_PSM_COLS = ["run_id", "scan_num", "sequence", "charge", "own_score", "score", "spectrum_q", "peptide_q", "protein_q", "run_protein_q", "is_target", "decoy_rank", "proteins"]
-_EMPTY_DIA_PSM_COLS = ["run_id", "run_idx", "prec_idx", "pair_id", "sequence", "mod_sequence", "charge", "rt_apex", "own_score", "score", "precursor_q", "run_precursor_q", "spectrum_q", "peptide_q", "protein_q", "run_protein_q", "is_target", "decoy_rank", "proteins", "protein_group"]
+_EMPTY_DIA_PSM_COLS = ["run_id", "run_idx", "prec_idx", "pair_id", "sequence", "mod_sequence", "charge", "prec_mz", "calc_mass", "rt_apex", "own_score", "score", "precursor_q", "run_precursor_q", "spectrum_q", "peptide_q", "protein_q", "run_protein_q", "is_target", "decoy_rank", "proteins", "protein_group"]
 _EMPTY_PEP_COLS = ["run_id", "sequence", "own_score", "score", "peptide_q", "protein_q", "run_protein_q", "is_target", "decoy_rank", "proteins"]
 _EMPTY_PTM_COLS = ["run_id", "scan_num", "sequence", "localized_sites_1based", "localized_residues", "site_prob", "n_isomers", "is_target", "is_pala_decoy", "spectrum_q", "lflr", "global_flr", "passes_flr"]
 _EMPTY_META_COLS = ["run_id", "file", "mode", "n_spectra"]
@@ -4573,6 +4596,7 @@ def _empty_result(
     design: pd.DataFrame | None = None,
 ) -> CupellaResult:
     diag = {
+        "mode": mode,
         "converged": True,
         "nan_count": 0,
         "inf_count": 0,
@@ -4628,9 +4652,21 @@ def _assign_run_ids(paths: Sequence[Path]) -> list[str]:
     return out
 
 
+def _validate_decoy_seed(decoy_seed: int) -> int:
+    """Validate deterministic decoy_seed strictly in [0, 2**64 - 1] (zero silent mod-2^64 wrap)."""
+    if isinstance(decoy_seed, bool) or not isinstance(decoy_seed, (int, np.integer)):
+        raise ValueError(f"decoy_seed must be an integer in [0, 2**64 - 1], got {decoy_seed!r}")
+    seed_i = int(decoy_seed)
+    if seed_i < 0 or seed_i >= (1 << 64):
+        raise ValueError(f"decoy_seed must lie in [0, 2**64 - 1] (got {seed_i})")
+    return seed_i
+
+
 def _resolve_n_threads(threads: int | None) -> int:
     """Resolve CPU thread count: explicit threads > OMP_NUM_THREADS > available CPU affinity/count (no 16-core cap)."""
-    if threads is not None and int(threads) > 0:
+    if threads is not None:
+        if isinstance(threads, bool) or not isinstance(threads, (int, np.integer)) or int(threads) <= 0:
+            raise ValueError(f"threads must be a positive integer >= 1 (got {threads!r})")
         return int(threads)
     env_val = os.environ.get("OMP_NUM_THREADS", "").strip()
     if env_val:
@@ -4685,7 +4721,16 @@ def search(
     if fasta_path is not None and not fasta_path.is_file():
         raise FileNotFoundError(f"FASTA file not found: {fasta_path}")
 
+    decoy_seed = _validate_decoy_seed(decoy_seed)
     n_threads = _resolve_n_threads(threads)
+    has_omp = bool(ext.has_openmp())
+    if not has_omp:
+        warnings.warn(
+            "CUPELLA was built without OpenMP; running single-threaded (threads=1).",
+            UserWarning,
+            stacklevel=2,
+        )
+        n_threads = 1
     design_df = _normalize_design(design)
 
     with contextlib.ExitStack() as raw_stack:
@@ -4748,7 +4793,11 @@ def search(
                 at_hand=at_hand, pala_req=pala, carbam_req=carbam,
             )
             if hasattr(result, "diagnostics") and isinstance(result.diagnostics, dict):
-                result.diagnostics["threads"] = int(n_threads)
+                result.diagnostics["has_openmp"] = has_omp
+                result.diagnostics["threads"] = 1 if not has_omp else int(n_threads)
+                result.diagnostics["fixed_carbamidomethyl"] = (
+                    bool(carbam) if library is None else _infer_library_implicit_carbam_c(lib_obj)
+                )
             _attach_fasta_gene_meta(result, fasta_path, lib_obj=lib_obj)
             if library is None:
                 result.own_library = lib_obj
@@ -4757,6 +4806,8 @@ def search(
             else:
                 result.own_library = lib_obj
                 result.diagnostics["library_source"] = "external"
+                if not isinstance(library, SpectralLibrary):
+                    result.diagnostics["library"] = str(library)
             return result
 
         assert fasta_path is not None
@@ -4766,7 +4817,11 @@ def search(
             decoy_seed=decoy_seed,
         )
         if hasattr(result, "diagnostics") and isinstance(result.diagnostics, dict):
-            result.diagnostics["threads"] = int(n_threads)
+            result.diagnostics["has_openmp"] = has_omp
+            result.diagnostics["threads"] = 1 if not has_omp else int(n_threads)
+            result.diagnostics.setdefault("fixed_carbamidomethyl", bool(carbam))
+            if cstat_mods:
+                result.diagnostics.setdefault("static_modifications", [[str(r), float(mv)] for r, mv in cstat_mods])
         _attach_fasta_gene_meta(result, fasta_path)
         return result
 
@@ -4777,7 +4832,7 @@ def _attach_fasta_gene_meta(
     *,
     lib_obj: SpectralLibrary | None = None,
 ) -> None:
-    """Attach FASTA path, canonical FASTA GN= gene names/descriptions, or explicit library Genes when FASTA is absent."""
+    """Attach FASTA path and private protein gene/description maps (kept off diagnostics.json to avoid bloat)."""
     if not hasattr(result, "diagnostics") or not isinstance(result.diagnostics, dict):
         return
     seen: set[str] = set()
@@ -4794,17 +4849,16 @@ def _attach_fasta_gene_meta(
     if fasta_path is not None:
         result.diagnostics["fasta"] = str(fasta_path)
         if not seen:
+            result._protein_genes = {}
+            result._protein_descriptions = {}
             return
         fg_all, fd_all = read_fasta_gene_map(fasta_path)
-        pg_sub = {k: v for k, v in fg_all.items() if k in seen}
-        pd_sub = {k: v for k, v in fd_all.items() if k in seen}
-        result.diagnostics["protein_genes"] = pg_sub
-        if pd_sub:
-            result.diagnostics["protein_descriptions"] = pd_sub
+        result._protein_genes = {k: v for k, v in fg_all.items() if k in seen}
+        result._protein_descriptions = {k: v for k, v in fd_all.items() if k in seen}
     elif lib_obj is not None and lib_obj.protein_genes:
         lg_sub = {k: v for k, v in lib_obj.protein_genes.items() if (not seen or k in seen)}
         if lg_sub:
-            result.diagnostics["protein_genes"] = lg_sub
+            result._protein_genes = lg_sub
 
 
 def export_own_library(source: CupellaResult | SpectralLibrary, tsv_path: str | Path) -> Path:

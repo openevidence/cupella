@@ -53,7 +53,7 @@ DTYPES = {
     "u32": "<u4",
     "i32": "<i4",
 }
-_HELD_BACK_PREFIXES = ("rheon_", "X_rheon_")
+_HELD_BACK_PREFIXES: tuple[str, ...] = ()
 HELD_BACK_BLOCKS = frozenset({
     "cell/pseudotime", "pseudotime",
     "cell/flow", "flow",
@@ -460,8 +460,6 @@ class PbxReader:
             self.meta: dict[str, Any] = dict(raw_meta)
             if isinstance(self.meta.get("flow"), dict):
                 self.meta.pop("flow", None)
-            if isinstance(self.meta.get("tools"), dict) and "rheon" in self.meta["tools"]:
-                self.meta["tools"] = {k: v for k, v in self.meta["tools"].items() if k != "rheon"}
             raw_blocks = self.directory.get("blocks", [])
             if raw_blocks is None:
                 raw_blocks = []

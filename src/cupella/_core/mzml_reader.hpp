@@ -536,6 +536,7 @@ struct RawSpectrum {
     int32_t precursor_charge = 0;
     float faims_cv = std::numeric_limits<float>::quiet_NaN();
     bool is_profile = false;
+    bool had_nonfinite = false;
     std::string id_str;
     std::vector<std::string> precursor_refs;
     std::vector<double> mz;
@@ -557,6 +558,7 @@ inline void parse_one_spectrum(
     out.iso_lower_off = 0.0;
     out.iso_upper_off = 0.0;
     out.precursor_charge = 0;
+    out.had_nonfinite = false;
     out.faims_cv = std::numeric_limits<float>::quiet_NaN();
     out.is_profile = false;
     out.id_str.clear();
@@ -710,6 +712,10 @@ inline void parse_one_spectrum(
     double prev = -1.0;
     size_t valid = 0;
     for (size_t i = 0; i < m; ++i) {
+        if (!std::isfinite(tmp_mz[i]) || !std::isfinite(tmp_int[i])) {
+            out.had_nonfinite = true;
+            continue;
+        }
         float fi = 0.0f;
         if (valid_peak(tmp_mz[i], tmp_int[i], fi)) {
             if (tmp_mz[i] < prev) sorted = false;
@@ -974,6 +980,13 @@ inline SpectraRun read_mzml(const std::string& path, int n_threads = 0) {
     if (!failure.empty()) throw std::runtime_error(failure);
     const int64_t n = static_cast<int64_t>(raw.size());
     if (n == 0) throw std::runtime_error("mzML file contains zero spectra: " + path);
+    bool any_nonfinite = false;
+    for (int64_t i = 0; i < n; ++i) {
+        if (raw[static_cast<size_t>(i)].had_nonfinite) { any_nonfinite = true; break; }
+    }
+    if (run.mz.empty() && any_nonfinite) {
+        throw std::runtime_error("mzML file contains only non-finite (NaN/Inf) peaks and zero valid peaks: " + path);
+    }
     std::string().swap(buf);
 
     run.n_spectra = n;

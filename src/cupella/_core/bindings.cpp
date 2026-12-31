@@ -868,9 +868,9 @@ static py::object load_tsv_library_mmap_cpp(
                 std::string_view mseq = fields[static_cast<size_t>(c_mseq)];
                 int32_t z = 0;
                 double fmz = 0.0, fint_s = 0.0;
-                if (!parse_int_sv(fields[static_cast<size_t>(c_z)], z) ||
-                    !parse_double_sv(fields[static_cast<size_t>(c_fmz)], fmz) ||
-                    !parse_double_sv(fields[static_cast<size_t>(c_fint)], fint_s)) {
+                if (!parse_int_sv(fields[static_cast<size_t>(c_z)], z) || z <= 0 ||
+                    !parse_double_sv(fields[static_cast<size_t>(c_fmz)], fmz) || !(fmz > 0.0) ||
+                    !parse_double_sv(fields[static_cast<size_t>(c_fint)], fint_s) || fint_s < 0.0) {
                     ch_fail[static_cast<size_t>(ck)] = 1; break;
                 }
                 uint8_t ftype = 2;
@@ -912,7 +912,7 @@ static py::object load_tsv_library_mmap_cpp(
                     runs.back().frag_count += 1;
                 } else {
                     double pmz = 0.0, irt = 0.0;
-                    if (!parse_double_sv(fields[static_cast<size_t>(c_pmz)], pmz)) {
+                    if (!parse_double_sv(fields[static_cast<size_t>(c_pmz)], pmz) || !(pmz > 0.0)) {
                         ch_fail[static_cast<size_t>(ck)] = 1; break;
                     }
                     if (c_irt >= 0 && !parse_double_sv(fields[static_cast<size_t>(c_irt)], irt)) {

@@ -562,8 +562,11 @@ def delayed_normalize_runs(
     """
     prot_df, _ = _coerce_log2_dataframe(prot_log2, require_proteomics=require_proteomics)
     if prot_df.empty or prot_df.shape[1] <= 1:
-        return prot_df.copy(), {c: 0.0 for c in prot_df.columns}
-    M = prot_df.to_numpy(dtype=np.float64)
+        arr_s = prot_df.to_numpy(dtype=np.float64, copy=True)
+        arr_s[~np.isfinite(arr_s)] = np.nan
+        return pd.DataFrame(arr_s, index=prot_df.index, columns=prot_df.columns), {c: 0.0 for c in prot_df.columns}
+    M = prot_df.to_numpy(dtype=np.float64, copy=True)
+    M[~np.isfinite(M)] = np.nan
     if M.shape[1] > _LARGE_N_PAIRWISE_LIMIT:
         return _delayed_normalize_large_n(prot_df, M, threads=threads)
     prot_log2 = prot_df

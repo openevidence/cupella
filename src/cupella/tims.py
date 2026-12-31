@@ -22,12 +22,27 @@ def is_tims(path: Path) -> bool:
 
 class _Tables:
     def __init__(self, folder: Path) -> None:
-        self.db = sqlite3.connect(f"file:{quote(str(folder / 'analysis.tdf'))}?mode=ro&immutable=1", uri=True)
-        self.meta = dict(self.db.execute("select Key, Value from GlobalMetadata").fetchall())
-        self.names = {name for name, in self.db.execute("select name from sqlite_master where type in ('table', 'view')")}
+        self.db: sqlite3.Connection | None = None
+        try:
+            self.db = sqlite3.connect(f"file:{quote(str(folder / 'analysis.tdf'))}?mode=ro&immutable=1", uri=True)
+            self.meta = dict(self.db.execute("select Key, Value from GlobalMetadata").fetchall())
+            self.names = {name for name, in self.db.execute("select name from sqlite_master where type in ('table', 'view')")}
+        except sqlite3.Error as exc:
+            if self.db is not None:
+                try:
+                    self.db.close()
+                except sqlite3.Error:
+                    pass
+                self.db = None
+            raise RuntimeError(f"Corrupt Bruker .d SQLite metadata in {folder.name}: {exc}") from exc
 
     def table(self, name: str) -> pd.DataFrame:
-        return pd.read_sql_query(f"select * from {name}", self.db) if name in self.names else pd.DataFrame()
+        if name not in self.names:
+            return pd.DataFrame()
+        try:
+            return pd.read_sql_query(f"select * from {name}", self.db)
+        except sqlite3.Error as exc:
+            raise RuntimeError(f"Corrupt Bruker .d SQLite table {name!r}: {exc}") from exc
 
 
 def _mass_scale(t: _Tables, first: int) -> list[float]:
@@ -72,8 +87,11 @@ def read_tims(ext: Any, folder: Path, n_threads: int = 0, *, compact: bool | Non
     t = _Tables(folder)
     try:
         return _read_tims_tables(ext, folder, t, n_threads, compact)
+    except sqlite3.Error as exc:
+        raise RuntimeError(f"Corrupt Bruker .d SQLite metadata in {folder.name}: {exc}") from exc
     finally:
-        t.db.close()
+        if t.db is not None:
+            t.db.close()
 
 
 def _read_tims_tables(ext: Any, folder: Path, t: _Tables, n_threads: int = 0, compact: bool | None = False) -> Any:
