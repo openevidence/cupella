@@ -10,12 +10,12 @@ from test_custom_mods_and_tmt import _theo_by_peaks
 
 def test_parse_enzyme_and_invalid_raises() -> None:
     assert engine._parse_enzyme(None)[0] == "trypsin"
-    assert engine._parse_enzyme("trypsin") == ("trypsin", 0, 7, 35, 2)
+    assert engine._parse_enzyme("trypsin") == ("trypsin", 0, 6, 60, 3)
     assert engine._parse_enzyme("semi-tryptic")[:2] == ("semi-tryptic", 1)
     assert engine._parse_enzyme("Lys-C")[:2] == ("lysc", 2)
     assert engine._parse_enzyme("chymotrypsin")[:2] == ("chymotrypsin", 3)
     assert engine._parse_enzyme("Glu-C")[:2] == ("gluc", 4)
-    assert engine._parse_enzyme("HLA-I") == ("nonspecific", 5, 8, 15, 0)
+    assert engine._parse_enzyme("HLA-I") == ("nonspecific", 5, 7, 30, 0)
     with pytest.raises(ValueError, match="Unknown enzyme"):
         engine._parse_enzyme("pepsin_bogus")
 

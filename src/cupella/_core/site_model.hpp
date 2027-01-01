@@ -48,7 +48,24 @@ struct Placements {
     inline size_t size() const noexcept { return possible.size(); }
 };
 
-inline Placements placements(const char* seq, int length, int k, const std::vector<uint8_t>& taken, Carriers who, size_t limit) {
+inline double count_placements(const char* seq, int length, int k, const std::vector<uint8_t>& taken, Carriers who) {
+    if (k < 1 || length < 1) return 0.0;
+    std::vector<double> ways(static_cast<size_t>(k) + 1, 0.0);
+    ways[0] = 1.0;
+    for (int i = 0; i < length; ++i) {
+        const char c = seq[i];
+        int n_opt = 0;
+        if (c == 'S' || c == 'T' || c == 'Y') n_opt = 1;
+        else if (who == Carriers::alanine && c == 'A') n_opt = 1;
+        else if (who == Carriers::every && taken[static_cast<size_t>(i)] == 0) n_opt = 2;
+        if (n_opt == 0) continue;
+        for (size_t j = static_cast<size_t>(k); j > 0; --j) ways[j] += ways[j - 1] * static_cast<double>(n_opt);
+    }
+    return ways.back();
+}
+
+inline Placements placements(const char* seq, int length, int k, const std::vector<uint8_t>& taken, Carriers who, size_t limit,
+                             const std::vector<double>* site_rank = nullptr) {
     struct Option { int at; bool stays, possible; };
     std::vector<Option> options;
     for (int i = 0; i < length; ++i) {
@@ -60,16 +77,50 @@ inline Placements placements(const char* seq, int length, int k, const std::vect
     Placements p;
     p.k = k;
     if (k < 1) return p;
-    // How many there are: k residues, each in as many manners as it has.
-    std::vector<double> ways(static_cast<size_t>(k) + 1, 0.0);
-    ways[0] = 1.0;
-    for (size_t o = 0; o < options.size();) {
-        size_t e = o;
-        while (e < options.size() && options[e].at == options[o].at) ++e;
-        for (size_t j = static_cast<size_t>(k); j > 0; --j) ways[j] += ways[j - 1] * static_cast<double>(e - o);
-        o = e;
+    if (count_placements(seq, length, k, taken, who) > static_cast<double>(limit)) {
+        if (site_rank == nullptr || site_rank->size() < static_cast<size_t>(length)) return p;
+        // Strictly target/decoy-symmetric ranking by DP marginal score alone (zero possible-first bias!).
+        // Group options by residue position so Carriers::every retains BOTH stays=false and stays=true (pY-like) states!
+        struct PosGroup { int at; size_t beg, end; };
+        std::vector<PosGroup> pgroups;
+        pgroups.reserve(options.size());
+        for (size_t o = 0; o < options.size();) {
+            size_t e = o + 1;
+            while (e < options.size() && options[e].at == options[o].at) ++e;
+            pgroups.push_back({options[o].at, o, e});
+            o = e;
+        }
+        std::stable_sort(pgroups.begin(), pgroups.end(), [&](const PosGroup& a, const PosGroup& b) {
+            const double sa = (*site_rank)[static_cast<size_t>(a.at)];
+            const double sb = (*site_rank)[static_cast<size_t>(b.at)];
+            return sa != sb ? sa > sb : a.at < b.at;
+        });
+        // Count exact placement multiplicity using DP over kept position groups (mult=1 for STY/Ala, mult=2 for Carriers::every non-STY).
+        auto count_kept = [&](size_t ng) -> double {
+            std::vector<double> dp(static_cast<size_t>(k + 1), 0.0);
+            dp[0] = 1.0;
+            for (size_t gi = 0; gi < ng; ++gi) {
+                const double mult = static_cast<double>(pgroups[gi].end - pgroups[gi].beg);
+                for (int j = k; j >= 1; --j) dp[static_cast<size_t>(j)] += dp[static_cast<size_t>(j - 1)] * mult;
+            }
+            return dp[static_cast<size_t>(k)];
+        };
+        size_t keep_n = std::min(pgroups.size(), static_cast<size_t>(k));
+        // Guarantee count_kept(keep_n) <= limit even when 2^k > limit under Carriers::every!
+        for (size_t gi = keep_n; gi > 0 && count_kept(keep_n) > static_cast<double>(limit); --gi) {
+            if (pgroups[gi - 1].end - pgroups[gi - 1].beg > 1) pgroups[gi - 1].end = pgroups[gi - 1].beg + 1;
+        }
+        if (count_kept(keep_n) > static_cast<double>(limit)) return p;
+        while (keep_n < pgroups.size() && count_kept(keep_n + 1) <= static_cast<double>(limit)) ++keep_n;
+        pgroups.resize(keep_n);
+        std::sort(pgroups.begin(), pgroups.end(), [](const PosGroup& a, const PosGroup& b) { return a.at < b.at; });
+        std::vector<Option> kept_opts;
+        kept_opts.reserve(options.size());
+        for (const PosGroup& pg : pgroups) {
+            for (size_t o = pg.beg; o < pg.end; ++o) kept_opts.push_back(options[o]);
+        }
+        options = std::move(kept_opts);
     }
-    if (ways.back() > static_cast<double>(limit)) return p;
     std::vector<const Option*> chosen;
     const auto choose = [&](auto&& self, size_t from) -> void {
         if (chosen.size() == static_cast<size_t>(k)) {
@@ -119,8 +170,105 @@ struct Match {
         const char* seq = b.residues + b.offset[i];
         const int length = static_cast<int>(b.offset[i + 1] - b.offset[i]);
         std::vector<uint8_t> taken(static_cast<size_t>(std::max(0, length)), 0);
-        for (int m = 0; m < b.n_mod; ++m) if (const int at = b.mod_pos[i * b.n_mod + m]; at >= 0 && at < length) taken[static_cast<size_t>(at)] = 1;
-        where = placements(seq, length, k, taken, who, limit);
+        std::vector<double> fixed_dm(static_cast<size_t>(std::max(0, length)), 0.0);
+        for (int m = 0; m < b.n_mod; ++m) {
+            const int at = b.mod_pos[i * b.n_mod + m];
+            if (at >= 0 && at < length) {
+                taken[static_cast<size_t>(at)] = 1;
+                fixed_dm[static_cast<size_t>(at)] += b.mod_mass[i * b.n_mod + m];
+            }
+        }
+        if (count_placements(seq, length, k, taken, who) <= static_cast<double>(limit)) {
+            where = placements(seq, length, k, taken, who, limit);
+        } else {
+            load_peaks(run, b.spec[i], claimed);
+            std::vector<double> site_rank(static_cast<size_t>(std::max(0, length)), 0.0);
+            if (length > 1 && k >= 1 && peaks_.n > 0) {
+                std::vector<uint8_t> elig(static_cast<size_t>(length), 0);
+                for (int r = 0; r < length; ++r) {
+                    const char c = seq[r];
+                    if (c == 'S' || c == 'T' || c == 'Y' || (who == Carriers::alanine && c == 'A')
+                        || (who == Carriers::every && taken[static_cast<size_t>(r)] == 0))
+                        elig[static_cast<size_t>(r)] = 1;
+                }
+                std::vector<double> pref(static_cast<size_t>(length + 1), masses.nterm);
+                for (int r = 0; r < length; ++r) {
+                    const unsigned char c = static_cast<unsigned char>(seq[r]);
+                    pref[static_cast<size_t>(r + 1)] = pref[static_cast<size_t>(r)] + (c < 128 ? masses.aa[c] : 0.0) + fixed_dm[static_cast<size_t>(r)];
+                }
+                const double total_base = pref[static_cast<size_t>(length)] + masses.cterm;
+                const int max_fz = std::max(1, std::min(b.charge[i] - 1, 4));
+                const double* p_end = peaks_.mz + peaks_.n;
+                auto probe = [&](double tmz) noexcept -> double {
+                    if (tmz < lo || tmz > hi) return 0.0;
+                    const double at_m = tol.centre(tmz), hw = tol.half_width(at_m);
+                    float best_i = 0.0f;
+                    for (int64_t q = std::lower_bound(peaks_.mz, p_end, at_m - hw) - peaks_.mz; q < peaks_.n && peaks_.mz[q] <= at_m + hw; ++q)
+                        if (peaks_.intensity[q] > best_i) best_i = peaks_.intensity[q];
+                    return best_i > 0.0f ? std::log1p(static_cast<double>(best_i)) : 0.0;
+                };
+                const int kp1 = k + 1;
+                std::vector<double> bscore(static_cast<size_t>(length * kp1), 0.0);
+                for (int bond = 1; bond < length; ++bond) {
+                    for (int m = 0; m <= k; ++m) {
+                        const double bm = pref[static_cast<size_t>(bond)] + static_cast<double>(m) * MASS_PHOSPHO;
+                        const double ym = (total_base - pref[static_cast<size_t>(bond)]) + MASS_H2O + static_cast<double>(k - m) * MASS_PHOSPHO;
+                        double s_bm = 0.0;
+                        for (int fz = 1; fz <= max_fz; ++fz) {
+                            const double zf = static_cast<double>(fz);
+                            s_bm += probe((bm + zf * MASS_PROTON) / zf) + probe((ym + zf * MASS_PROTON) / zf);
+                            if (m > 0) s_bm += 0.5 * probe((bm - MASS_H3PO4 + zf * MASS_PROTON) / zf);
+                            if (k - m > 0) s_bm += 0.5 * probe((ym - MASS_H3PO4 + zf * MASS_PROTON) / zf);
+                        }
+                        bscore[static_cast<size_t>(bond * kp1 + m)] = s_bm;
+                    }
+                }
+                const double neg_inf = -1e18;
+                auto lse = [](double a, double b_v) noexcept {
+                    if (a < -1e17) return b_v;
+                    if (b_v < -1e17) return a;
+                    const double mx = std::max(a, b_v);
+                    return mx + std::log1p(std::exp(-std::abs(a - b_v)));
+                };
+                std::vector<double> fwd(static_cast<size_t>((length + 1) * kp1), neg_inf);
+                std::vector<double> bwd(static_cast<size_t>((length + 1) * kp1), neg_inf);
+                fwd[0] = 0.0;
+                for (int r = 0; r < length; ++r) {
+                    for (int m = 0; m <= k; ++m) {
+                        const double v = fwd[static_cast<size_t>(r * kp1 + m)];
+                        if (v < -1e17) continue;
+                        const double e0 = (r + 1 < length) ? bscore[static_cast<size_t>((r + 1) * kp1 + m)] : 0.0;
+                        fwd[static_cast<size_t>((r + 1) * kp1 + m)] = lse(fwd[static_cast<size_t>((r + 1) * kp1 + m)], v + e0);
+                        if (elig[static_cast<size_t>(r)] && m < k) {
+                            const double e1 = (r + 1 < length) ? bscore[static_cast<size_t>((r + 1) * kp1 + m + 1)] : 0.0;
+                            fwd[static_cast<size_t>((r + 1) * kp1 + m + 1)] = lse(fwd[static_cast<size_t>((r + 1) * kp1 + m + 1)], v + e1);
+                        }
+                    }
+                }
+                bwd[static_cast<size_t>(length * kp1 + k)] = 0.0;
+                for (int r = length - 1; r >= 0; --r) {
+                    for (int m = 0; m <= k; ++m) {
+                        const double e0 = (r + 1 < length) ? bscore[static_cast<size_t>((r + 1) * kp1 + m)] : 0.0;
+                        double acc = bwd[static_cast<size_t>((r + 1) * kp1 + m)] + e0;
+                        if (elig[static_cast<size_t>(r)] && m < k) {
+                            const double e1 = (r + 1 < length) ? bscore[static_cast<size_t>((r + 1) * kp1 + m + 1)] : 0.0;
+                            acc = lse(acc, bwd[static_cast<size_t>((r + 1) * kp1 + m + 1)] + e1);
+                        }
+                        bwd[static_cast<size_t>(r * kp1 + m)] = acc;
+                    }
+                }
+                for (int r = 0; r < length; ++r) {
+                    if (!elig[static_cast<size_t>(r)]) { site_rank[static_cast<size_t>(r)] = neg_inf; continue; }
+                    double marg = neg_inf;
+                    for (int m = 0; m < k; ++m) {
+                        const double e1 = (r + 1 < length) ? bscore[static_cast<size_t>((r + 1) * kp1 + m + 1)] : 0.0;
+                        marg = lse(marg, fwd[static_cast<size_t>(r * kp1 + m)] + e1 + bwd[static_cast<size_t>((r + 1) * kp1 + m + 1)]);
+                    }
+                    site_rank[static_cast<size_t>(r)] = marg;
+                }
+            }
+            where = placements(seq, length, k, taken, who, limit, &site_rank);
+        }
         const size_t n = where.size();
         if (n == 0) return;
         load_peaks(run, b.spec[i], claimed);
@@ -160,7 +308,7 @@ struct Match {
                     int left_phos = 0;
                     for (int j = 0; j < where.k; ++j) left_phos += ph_at[j] < ion.bond ? 1 : 0;
                     const uint64_t phos_on_frag = static_cast<uint64_t>((ion.type == 0) ? left_phos : (where.k - left_phos));
-                    const uint64_t slot_id = static_cast<uint64_t>(((ion.type * 4 + ion.charge) * 2 + ion.loss) * (length + 1) + ion.bond);
+                    const uint64_t slot_id = static_cast<uint64_t>(((ion.type * 5 + ion.charge) * 2 + ion.loss) * (length + 1) + ion.bond);
                     frag_keys.push_back((slot_id << 16) | (phos_on_frag & 0xFFFFULL));
                     frag_counts_h.push_back(ch_ok);
                 }

@@ -98,12 +98,13 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("spectra", nargs="+", help="Input .mzML, .mzML.gz, .mgf, .raw, .wiff file(s), or timsTOF .d folder(s)")
     sp.add_argument("--fasta", default=None, help="Protein database .fasta or .fasta.gz")
     sp.add_argument("--library", default=None, help="Optional spectral library .tsv, .tsv.gz, or .parquet")
-    sp.add_argument("--mod", action="append", default=None, help="Biological modification (e.g. Oxidation@M, Phospho@STY, Acetyl@N-term, TMT10)")
+    sp.add_argument("--mod", action="append", default=None, help="Biological modification (replaces default Oxidation@M when passed; e.g. Oxidation@M, Phospho@STY, Acetyl@N-term / Acetyl@Protein-N-term, Acetyl@Peptide-N-term, TMT10)")
     sp.add_argument("--label-impurities", default=None, help="Optional isotope table of the TMT lot (TSV or CSV: a row per channel; columns such as -13C, -15N, +15N, +13C, in percent)")
-    sp.add_argument("--enzyme", default="trypsin", help="Protease/digestion assay: trypsin (default), semi-tryptic, lysc, chymotrypsin, gluc, aspn, argc, nonspecific/hla, none (the FASTA file lists peptides)")
+    sp.add_argument("--enzyme", default="trypsin", help="Protease/digestion assay: trypsin (default), semi-tryptic, lysc, chymotrypsin, gluc, aspn, argc, nonspecific/hla/hla-ii, none (the FASTA file lists peptides)")
     sp.add_argument("--design", default=None, help="Optional sample design TSV (must contain run_id column)")
     sp.add_argument("--fdr", type=float, default=0.01, help="Nominal FDR target (default: 0.01)")
     sp.add_argument("--flr", type=float, default=0.01, help="Nominal PTM FLR threshold; sets passes_flr in ptm_sites.tsv (default: 0.01)")
+    sp.add_argument("--max-mods", type=int, default=None, help="Maximum variable modifications per peptide (default: 2; up to 8)")
     sp.add_argument("--threads", type=int, default=None, help="CPU thread count")
     sp.add_argument("--decoy-seed", type=int, default=0, help="Deterministic integer seed for paired decoy generation (default: 0)")
     sp.add_argument("--out", required=True, help="Output directory")
@@ -183,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
                 flr=args.flr,
                 threads=args.threads,
                 label_impurities=args.label_impurities,
-                decoy_seed=args.decoy_seed,
+                decoy_seed=args.decoy_seed, max_mods=args.max_mods,
             )
             out_dir = Path(args.out)
             write_kw = {"write_h5ad": args.h5ad, "write_all": args.all_rows}

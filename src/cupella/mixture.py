@@ -48,14 +48,20 @@ def evidence_matrix(psms: pd.DataFrame) -> np.ndarray:
     iso = psms["isotope_err"].to_numpy(dtype=np.float64)
     x[:, _EVIDENCE_COLUMNS.index("isotope_err")] = np.abs(iso)
     charge = psms["charge"].to_numpy(dtype=np.int32)
+    plen = np.maximum(1.0, psms["pep_len"].to_numpy(dtype=np.float64))
     parts = [
         x,
         np.column_stack([
             (iso == 0).astype(np.float64),
             np.log1p(np.maximum(0.0, psms["rt_z"].to_numpy(dtype=np.float64))),
             np.log1p(np.maximum(0.0, psms["abs_pre_z"].to_numpy(dtype=np.float64))),
+            charge.astype(np.float64),
+            (charge == 1).astype(np.float64),
             (charge == 2).astype(np.float64),
             (charge == 3).astype(np.float64),
+            (charge >= 5).astype(np.float64),
+            np.log(plen),
+            1.0 / plen,
         ]),
     ]
     if "mobility_z" in psms:
@@ -87,12 +93,39 @@ def mod_kind(code: np.ndarray) -> np.ndarray:
     return np.asarray(code) & 63
 
 
+def df_mod_arrays(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Extract full variable-width `(pos, code)` int64 matrices (n x k, k >= 2) from `df`."""
+    k = 2
+    while f"mod_type{k}" in df.columns and f"mod_pos{k}" in df.columns:
+        k += 1
+    p_cols = [f"mod_pos{j}" for j in range(k)]
+    t_cols = [f"mod_type{j}" for j in range(k)]
+    code = np.nan_to_num(df[t_cols].to_numpy(dtype=np.float64), nan=0.0).astype(np.int64)
+    pos_raw = np.nan_to_num(df[p_cols].to_numpy(dtype=np.float64), nan=-1.0).astype(np.int64)
+    pos = np.where(code > 0, pos_raw, -1)
+    return pos, code
+
+
+def hits_mod_arrays(hits: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
+    """Extract full variable-width `(pos, code)` matrices (n x k, k >= 2) from C++ hits dict."""
+    if "mod_pos" in hits and "mod_type" in hits:
+        mp = np.asarray(hits["mod_pos"], dtype=np.int16)
+        mt = np.asarray(hits["mod_type"], dtype=np.uint8)
+        if mp.ndim == 2 and mt.ndim == 2 and mp.shape == mt.shape and mp.shape[1] >= 2:
+            # Trim trailing all-zero columns beyond 2 for zero overhead on k <= 2 searches.
+            nz = np.flatnonzero((mt > 0).any(axis=0))
+            width = max(2, int(nz[-1]) + 1) if nz.size else 2
+            return mp[:, :width], mt[:, :width]
+    mp = np.column_stack([hits["mod_pos0"], hits["mod_pos1"]]).astype(np.int16)
+    mt = np.column_stack([hits["mod_type0"], hits["mod_type1"]]).astype(np.uint8)
+    return mp, mt
+
+
 def match_table(df: pd.DataFrame, mod_mass: np.ndarray) -> Any:
     """Columns of `df` in the form the compiled kernels take. `mod_mass` maps a modification code to its mass.
 
     A decoy with a displaced modification keeps the chemistry of its target; only its ions are looked for elsewhere."""
-    code = df[["mod_type0", "mod_type1"]].to_numpy(dtype=np.int64)
-    pos = np.where(code > 0, df[["mod_pos0", "mod_pos1"]].to_numpy(dtype=np.int64), -1)
+    pos, code = df_mod_arrays(df)
     mass = mod_mass[mod_kind(code)]
     move = mod_mass[code] - mass if bool((code > 63).any()) else None
     return ext.MatchTable(np.ascontiguousarray(df["spec_idx"].to_numpy(dtype=np.int32)), df["sequence"].tolist(), np.ascontiguousarray(df["charge"].to_numpy(dtype=np.int32)), pos.astype(np.int16), mass, move)

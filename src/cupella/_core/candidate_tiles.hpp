@@ -10,6 +10,7 @@
 // best rough scores go on to the full score. All sums are integers, so that nothing depends on threads or tiles.
 #include "chemistry.hpp"
 #include "fragment_peaks.hpp"
+#include "ms1_charge.hpp"
 #include "mzml_reader.hpp"
 #include <algorithm>
 #include <array>
@@ -47,7 +48,7 @@ struct SearchSettings {
     double precursor_shift_ppm = 0.0;
     double precursor_sigma_ppm = 0.0;   // 0: precursor mass errors carry no evidence
     int min_isotope = -1, max_isotope = 2;
-    int min_charge = 2, max_charge = 4;
+    int min_charge = 1, max_charge = 6;
     std::array<double, 4> isotope_log_prior{};      // of the isotope offsets -1, 0, 1, 2
     bool phospho_losses = false;
 
@@ -71,7 +72,8 @@ public:
         uint64_t tie_hash = 0;
         int8_t charge = 0;
         int8_t isotope = 0;
-        inline bool operator<(const Candidate& o) const noexcept {      // the better one first (strictly label-free tie-break)
+        uint8_t decoy_rank = 0;
+        inline bool operator<(const Candidate& o) const noexcept {
             if (score != o.score) return score > o.score;
             if (tie_hash != o.tie_hash) return tie_hash < o.tie_hash;
             if (charge != o.charge) return charge < o.charge;
@@ -80,11 +82,16 @@ public:
         }
     };
     static inline uint64_t label_free_hash(const DigestDB& db, int32_t pf, int8_t charge, int8_t isotope) noexcept {
-        const auto& p = db.peptidoform(static_cast<size_t>(pf));
+        const auto p = db.peptidoform(static_cast<size_t>(pf));
         const std::string_view sv = db.seq_view(p.seq_idx);
         uint64_t h = 14695981039346656037ULL;
         for (unsigned char c : sv) { h ^= c; h *= 1099511628211ULL; }
-        uint64_t mix = (static_cast<uint64_t>(static_cast<uint8_t>(p.mod_pos[0])) << 48) ^ (static_cast<uint64_t>(static_cast<uint8_t>(p.mod_pos[1])) << 40) ^ (static_cast<uint64_t>(p.mod_type[0]) << 32) ^ (static_cast<uint64_t>(p.mod_type[1]) << 24) ^ (static_cast<uint64_t>(p.n_mods) << 16) ^ (static_cast<uint64_t>(static_cast<uint8_t>(charge)) << 8) ^ static_cast<uint64_t>(static_cast<uint8_t>(isotope));
+        for (uint8_t m = 0; m < p.n_mods && m < Peptidoform::kMaxMods; ++m) {
+            h ^= (static_cast<uint64_t>(static_cast<uint8_t>(p.mod_pos[m])) << 8) | static_cast<uint64_t>(p.mod_type[m]);
+            h *= 1099511628211ULL;
+        }
+        uint64_t mix = (static_cast<uint64_t>(p.n_mods) << 24) ^ (static_cast<uint64_t>(p.is_comp) << 16)
+                     ^ (static_cast<uint64_t>(static_cast<uint8_t>(charge)) << 8) ^ static_cast<uint64_t>(static_cast<uint8_t>(isotope));
         h ^= mix; h *= 1099511628211ULL;
         h ^= h >> 30; h *= 0xbf58476d1ce4e5b9ULL;
         h ^= h >> 27; h *= 0x94d049bb133111ebULL;
@@ -96,7 +103,7 @@ public:
         for (size_t i = 0; i < v.size() && w < kBest; ++i) {
             bool dup = false;
             for (size_t j = 0; j < w; ++j) {
-                if (v[j].seq_idx == v[i].seq_idx) { dup = true; break; }
+                if (v[j].seq_idx == v[i].seq_idx && v[j].decoy_rank == v[i].decoy_rank) { dup = true; break; }
             }
             if (!dup) v[w++] = v[i];
         }
@@ -245,22 +252,25 @@ struct Tile {
     struct Ion { uint16_t place, candidate; };
     int64_t first = 0, last = 0;
     std::vector<uint8_t> length;        // of every candidate
+    std::vector<float> penalty;         // multiplicity_penalty (0 for enumerated, ln(N_iso) for is_comp)
     int shortest = 0, longest = 0;
 
     void build(const DigestDB& db, const Masses& masses, int64_t from, int64_t to, bool phospho_losses) {
         first = from; last = to;
         mz_.clear(); of_.clear();
         length.resize(static_cast<size_t>(to - from));
+        penalty.assign(static_cast<size_t>(to - from), 0.0f);
         uint32_t highest = 0;
         shortest = 255; longest = 0;
         for (int64_t i = from; i < to; ++i) {
-            const auto& f = db.forms[static_cast<size_t>(i)];
-            const auto text = db.seq_view(db.sequence(f));
+            const Peptidoform f = db.peptidoform(static_cast<size_t>(i));
+            const auto text = db.seq_view(f.seq_idx);
             const char* seq = text.data();
             const uint8_t size = static_cast<uint8_t>(std::min<size_t>(255, text.size()));
             const int n = size;
-            const int n_mods = f.count();
+            const int n_mods = static_cast<int>(f.n_mods);
             length[static_cast<size_t>(i - from)] = size;
+            penalty[static_cast<size_t>(i - from)] = f.multiplicity_penalty;
             shortest = std::min(shortest, n); longest = std::max(longest, n);
             if (n < 3) continue;
             const uint32_t id = static_cast<uint32_t>(i - from) << 2;
@@ -302,12 +312,11 @@ struct Tile {
             of_.resize(mz_.size());
         }
         n_buckets_ = (highest >> kBucketShift) + 2;
-        for (uint32_t& at : mz_) if ((at >> kBucketShift) >= n_buckets_) at = highest;      // a loss below zero; no peak lies there
+        for (uint32_t& at : mz_) if ((at >> kBucketShift) >= n_buckets_) at = highest;
         ion_.resize(mz_.size());
         if (mz_.size() < 65536) sort(offset16_); else sort(offset32_);
     }
 
-    // Adds every ion that a peak explains. Fragments of charge 2 are looked up at the m/z of their singly charged form.
     template <int Charge>
     void sweep(const Peak* peak, int n, const std::array<int32_t, kMassSteps + 1>& mass_evidence, uint32_t proton, Sum* sum) const noexcept {
         if (mz_.size() < 65536) sweep_with<Charge>(offset16_.data(), peak, n, mass_evidence, proton, sum);
@@ -315,7 +324,6 @@ struct Tile {
     }
 
 private:
-    // Counting sort. offset[b] is the first ion of bucket b; while ions are placed, offset[b + 1] is the next free place of b.
     template <class Offset>
     void sort(std::vector<Offset>& offset) {
         offset.assign(static_cast<size_t>(n_buckets_) + 2, 0);
@@ -330,11 +338,20 @@ private:
     template <int Charge, class Offset>
     void sweep_with(const Offset* offset, const Peak* peak, int n, const std::array<int32_t, kMassSteps + 1>& mass_evidence, uint32_t proton, Sum* sum) const noexcept {
         const Ion* ion = ion_.data();
+        const uint64_t max_pos = static_cast<uint64_t>(n_buckets_) << kBucketShift;
         for (const Peak* const end = peak + n; peak != end; ++peak) {
-            const uint32_t lo = Charge == 1 ? peak->lo : 2 * peak->lo - proton, hi = Charge == 1 ? peak->hi : 2 * peak->hi - proton;
-            const uint32_t centre = Charge == 1 ? peak->centre : 2 * peak->centre - proton, width = hi - lo;
+            const uint64_t lo64 = Charge == 1 ? static_cast<uint64_t>(peak->lo)
+                                              : static_cast<uint64_t>(Charge) * peak->lo - static_cast<uint64_t>(Charge - 1) * proton;
+            if (lo64 >= max_pos) break;
+            const uint64_t hi64 = Charge == 1 ? static_cast<uint64_t>(peak->hi)
+                                              : static_cast<uint64_t>(Charge) * peak->hi - static_cast<uint64_t>(Charge - 1) * proton;
+            const uint64_t c64 = Charge == 1 ? static_cast<uint64_t>(peak->centre)
+                                             : static_cast<uint64_t>(Charge) * peak->centre - static_cast<uint64_t>(Charge - 1) * proton;
+            const uint32_t lo = static_cast<uint32_t>(lo64);
+            const uint32_t hi = static_cast<uint32_t>(std::min<uint64_t>(hi64, max_pos - 1));
+            const uint32_t centre = static_cast<uint32_t>(std::min<uint64_t>(c64, max_pos - 1));
+            const uint32_t width = hi >= lo ? (hi - lo) : 0U;
             const uint32_t last_bucket = std::min(hi >> kBucketShift, n_buckets_ - 1);
-            if ((lo >> kBucketShift) >= n_buckets_) break;
             const int32_t signal = Charge == 1 ? peak->signal : peak->signal - peak->signal / 4, kept = peak->evidence > 0 ? -1 : 0;
             const std::array<uint32_t, 4> hit{static_cast<uint32_t>(kept) & 1U, static_cast<uint32_t>(kept) & 65536U, 0U, 0U};
             for (uint32_t b = lo >> kBucketShift; b <= last_bucket; ++b) {
@@ -344,7 +361,7 @@ private:
                     if (at - lo > width) continue;
                     if constexpr (Charge != 1) { if (kind == kOther) continue; }
                     const uint64_t distance = at > centre ? at - centre : centre - at;
-                    const uint64_t step = std::min<uint64_t>((distance * peak->steps) >> (31 + Charge), kMassSteps);
+                    const uint64_t step = std::min<uint64_t>(((distance / static_cast<uint64_t>(Charge)) * peak->steps) >> 32, kMassSteps);
                     Sum& s = sum[ion[e].candidate];
                     s.evidence += peak->evidence + (mass_evidence[static_cast<size_t>(step)] & kept);
                     s.signal += signal;
@@ -421,11 +438,12 @@ inline void rough_peaks(const CleanPeaks& c, const SearchSettings& set, std::vec
 struct LengthTerms {
     struct Term { float missed = 0.0f, background = 0.0f, variance = 1.0f, log_variance = 0.0f, below = 1.0f; };
     std::array<Term, 256> of{};
-    void set(const Spectrum& s, int shortest, int longest, bool charge_two) noexcept {
+    void set(const Spectrum& s, int shortest, int longest, int max_fz) noexcept {
+        const float extra_z = static_cast<float>(std::max(0, max_fz - 1));
         for (int n = std::max(3, shortest); n <= longest; ++n) {
-            const float one = static_cast<float>(2 * n - 3), two = charge_two ? static_cast<float>(2 * n - 4) : 0.0f;
-            const float variance = s.variance * (one + 0.5625f * two);
-            of[static_cast<size_t>(n)] = {s.miss * (one + two), s.background * (one + 0.75f * two), variance, quick_log(variance), 1.0f / std::sqrt(std::max(1.0f, variance))};
+            const float one = static_cast<float>(2 * n - 3), hi = extra_z * static_cast<float>(2 * n - 4);
+            const float variance = s.variance * (one + 0.5625f * hi);
+            of[static_cast<size_t>(n)] = {s.miss * (one + hi), s.background * (one + 0.75f * hi), variance, quick_log(variance), 1.0f / std::sqrt(std::max(1.0f, variance))};
         }
     }
 };
@@ -509,12 +527,28 @@ inline void prepare(const SpectraRun& run, const DigestDB& db, const uint8_t* cl
             s.first_peak = static_cast<int64_t>(peaks.size());
             if (!clean.load(run, block.query[s.first_query].spec_idx, claimed, traces, set.fragment)) continue;
             rough_peaks(clean, set, peaks, s);
+            // Locate nearest MS1 survey scan once per spectrum for unknown-charge MS1 isotope inference.
+            int32_t ms1_s = -1;
+            const int32_t sp_id = block.query[s.first_query].spec_idx;
+            for (int32_t k = sp_id - 1; k >= 0 && k >= sp_id - 64; --k) {
+                if (run.ms_level[static_cast<size_t>(k)] == 1) { ms1_s = k; break; }
+            }
             for (int64_t q = s.first_query; q < s.last_query; ++q) {
                 const double mz = block.query[q].precursor_mz;
                 if (!(mz > 100.0)) continue;
                 const double true_mz = mz / (1.0 + set.precursor_shift_ppm * 1e-6);
                 const auto [z0, z1] = set.charges(block.query[q].charge);
+                // FIX A1: query raw unshifted `run.mz` at raw unshifted `mz` (== true_mz * (1 + pre_shift_ppm * 1e-6))!
+                uint8_t z_mask = 0xFFU;
+                if (block.query[q].charge <= 0 && ms1_s >= 0 && z1 > z0) {
+                    const int64_t p0 = run.offsets[static_cast<size_t>(ms1_s)];
+                    const int64_t pn = run.offsets[static_cast<size_t>(ms1_s + 1)] - p0;
+                    if (pn > 0) {
+                        z_mask = ms1_charge::infer_charge_mask(run.mz.data() + p0, run.intensity.data() + p0, pn, mz, z0, z1, set.precursor_tol_ppm);
+                    }
+                }
                 for (int z = z0; z <= z1; ++z) {
+                    if ((z_mask & static_cast<uint8_t>(1U << z)) == 0U) continue;
                     const double half = std::max(0.002, mz * set.precursor_tol_ppm * 1e-6 * z);
                     for (int iso = set.min_isotope; iso <= set.max_isotope; ++iso) {
                         const double mass = (true_mz - MASS_PROTON) * z - iso * MASS_C13_DIFF;
@@ -609,17 +643,25 @@ inline RoughScores rough_search(const SpectraRun& run, const DigestDB& db, const
                     while (stop != last_job && window(stop).spectrum == window(job).spectrum) ++stop;
                     std::fill_n(sums.begin(), tile.last - tile.first, Sum{});
                     tile.sweep<1>(peaks, s.n_peaks, mass_evidence, masses.proton, sums.data());
-                    // Fragments of charge 2 are expected from precursors of charge 3 and more; these come second.
-                    for (const bool charge_two : {false, true}) {
-                        bool ready = false;
+                    // Unified progressive fragment charge sweep: 1 <= fz <= max(1, min(z - 1, 4)).
+                    int swept_fz = 1;
+                    for (int want_fz = 1; want_fz <= 4; ++want_fz) {
+                        bool any_w = false;
+                        for (const int32_t* j = job; j != stop; ++j) {
+                            const int mfz = std::max(1, std::min(static_cast<int>(window(j).charge) - 1, 4));
+                            if (mfz == want_fz) { any_w = true; break; }
+                        }
+                        if (!any_w) continue;
+                        while (swept_fz < want_fz) {
+                            ++swept_fz;
+                            if (swept_fz == 2) tile.sweep<2>(peaks, s.n_peaks, mass_evidence, masses.proton, sums.data());
+                            else if (swept_fz == 3) tile.sweep<3>(peaks, s.n_peaks, mass_evidence, masses.proton, sums.data());
+                            else if (swept_fz == 4) tile.sweep<4>(peaks, s.n_peaks, mass_evidence, masses.proton, sums.data());
+                        }
+                        terms.set(s, tile.shortest, tile.longest, want_fz);
                         for (const int32_t* j = job; j != stop; ++j) {
                             const Window& w = window(j);
-                            if ((w.charge >= 3) != charge_two) continue;
-                            if (!ready) {
-                                if (charge_two) tile.sweep<2>(peaks, s.n_peaks, mass_evidence, masses.proton, sums.data());
-                                terms.set(s, tile.shortest, tile.longest, charge_two);
-                                ready = true;
-                            }
+                            if (std::max(1, std::min(static_cast<int>(w.charge) - 1, 4)) != want_fz) continue;
                             const float per_ppm = static_cast<float>(1e6 / (w.mass + w.charge * MASS_PROTON)) * inverse_sigma;
                             Batch batch;
                             best.clear();
@@ -629,10 +671,13 @@ inline RoughScores rough_search(const SpectraRun& run, const DigestDB& db, const
                                 const size_t n = std::min(kBatch, static_cast<size_t>(to - i)), at = static_cast<size_t>(i - tile.first);
                                 batch.run(sums.data() + at, tile.length.data() + at, db.sorted_masses.data() + i, n, w.mass, per_ppm, w.prior, terms);
                                 for (size_t k = 0; k < n; ++k) {
-                                    if (batch.rank[k] < bar) continue;
+                                    const float r_adj = batch.rank[k] - 0.50f * tile.penalty[at + k];
+                                    if (r_adj < bar) continue;
                                     const int32_t pf_id = static_cast<int32_t>(i + static_cast<int64_t>(k));
-                                    const int32_t s_id = db.sequence(db.forms[static_cast<size_t>(pf_id)]);
-                                    best.push_back({batch.rank[k], pf_id, s_id, RoughScores::label_free_hash(db, pf_id, w.charge, w.isotope), w.charge, w.isotope});
+                                    const FormKey& fk = db.forms[static_cast<size_t>(pf_id)];
+                                    const int32_t s_id = db.sequence(fk);
+                                    const uint8_t dr = static_cast<uint8_t>(fk.rank_slot % (1 + db.n_decoys_per_target));
+                                    best.push_back({r_adj, pf_id, s_id, RoughScores::label_free_hash(db, pf_id, w.charge, w.isotope), w.charge, w.isotope, dr});
                                     if (best.size() < 2 * RoughScores::kBest) continue;
                                     RoughScores::keep_distinct_sequences(best);
                                     if (best.size() >= RoughScores::kBest) bar = best.back().score;

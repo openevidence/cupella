@@ -2,6 +2,26 @@
 
 All notable changes to CUPELLA are documented in this file.
 
+## [0.22.0] - 2026-12-31
+
+### Added
+- **Unified variable-length multi-PTM architecture (`PsmHit::kMaxMods = 8`):** Single variable-length modification representation across `Peptidoform`, `PsmHit`, 8-byte `FormKey` (31-bit overflow indexing up to 2.13 billion `extra_mods` entries per shard with automatic sharding when `max_mods >= 3`), `MatchTable`, `TokenBank`, `own_library.py`, `calibration.py`, `engine.py`, and `export.py`. Default searches keep `max_var = 2` for speed while explicit `--max-mods 3..8` and high-multiplicity peptides (`ns > 12` or `C(ns, k) > 64`) compete in the same unified table with exact `-ln C(ns, k)` multiplicity calibration.
+- **Broadened default digestion & charge physics:** Default enzymatic digestion covers `6–60 AA`, up to `3` missed cleavages, and `10 kDa`; nonspecific/HLA covers `7–30 AA` with uncapped adaptive sharding; `infer_charge_mask` covers `z = 1..6` including missing-`M0` anchoring for `6–10 kDa` envelopes and raw-m/z shift handling; unified fragment charge support `1 <= fz <= max(1, min(z - 1, 4))` across all eight scoring and modeling components.
+- **Exact Poisson upper-tail surprise hyperscore:** Replaced factorial count scoring with `-ln P(Poisson(mu_bg) >= k_obs)` identically in C++ (`dda_core.hpp`) and Python (`twin.py`).
+- **Uniform bounded-memory DIA streaming (`SpilledDiaChunks`):** Removed the `n_envelopes > 800,000` regime switch and per-window `_ROUGH_WINDOW = 400,000` decoy-pruning drift; added on-disk Pass-2 strip spilling with direct-dedup materialization, 1-strip demand-paged timsTOF extraction, Linux `POSIX_FADV_DONTNEED` page-cache eviction, and zero-materialization tiled IRLS (`evidence_core.hpp`). Completes a 1.2 GB PRIDE timsTOF run (`PXD046085`, 47,782 proteins) in `30.5 GiB` inside a `32 GiB` memory limit (`20,297` precursors; 13 of 18,151 peptides fit only *Arabidopsis*) and cuts peak RSS when loading one HeLa file 12 times from `6.21` to `5.33 GiB` (`27.1 MiB/run`).
+
+### Fixed
+- Fixed `form_keys` (`own_library.py`) to compute keys strictly row-by-row (bit 62 = 0 inline bit-pack for `k <= 2` and `base_id < 2**29`; bit 62 = 1 charge-invariant 59-bit splitmix/FNV hash for `k >= 3`) and passed explicit `found["pair_id"]` into `_library_of_runs`, fixing `max_mods >= 3` library-free DIA across single-shard and multi-shard proteomes.
+- Fixed `spectrum_model.hpp` fragment charge cap (`z = 2` now emits `fz = 1`, never `fz = 2`) and added a bounds guard in `spec_net.hpp::eval_dataset` eliminating a Clang 19 UBSan out-of-bounds read at `bond = 1, fz = 3`.
+- Fixed `Carriers::every` in `site_model.hpp` to scope `taken[i] == 0` strictly to non-STY decoys, restoring `S1/T1/Y1` + N-terminal Acetyl localization.
+- Fixed `TokenBank::build` (`rt_net.hpp`) and `_extra_mod_cols` (`engine.py`) to distinguish true N-terminal mods (`site in {1, 3}`) from internal mods at residue index `0`, wired `(mod_pos, mod_type)` into both `retention.predict` and `mobility.predict`, set `has_direct_col = False` by default in `_dia_group_cv_rescore_and_pick`, and updated `library.py` pure-Python TSV loading for `pandas 3.0` boolean conversion.
+- Fixed 60-bit `peptidoform_strata` (`(semi << 32) | mod_sig32`) bit-shifts across `own_library.py` and `engine.py`.
+
+### Trade-offs & Known Limitations
+- **Runtime:** `+6.4%` to `+42.9%` slower on library-free DIA, `+16.9%` to `+30.9%` slower on fixed-library DIA, and `+5.4%` to `+37.1%` slower on DDA due to the wider default search space.
+- **Memory:** Lower in 20 of 45 timed runs (up to `-34.1%` on timsTOF plasma and `-23.1%` on Astral), higher in 25 of 45 runs (up to `+68.1%` on TripleTOF `swath_own`, `13.47 -> 22.63 GiB`).
+- **Recall & calibration:** Library-free DIA precursors rose in 8 of 13 cohorts (HeLa `+9,054`, mouse `+6,817`) and fell in 5 of 13 (low-input timsTOF 1-run `-4.7%`, TripleTOF kidney `-4.5%`, ZenoTOF `-1.8%`, 250 pg `-1.5%`, low-input timsTOF 2-run `-0.8%`); single-run DDA PSMs rose in 6 of 11 files (HeLa 2h `+8,629`, 4h `+2,344`) and dipped in 5 of 11; DDA protein groups dipped in 11 of 13 cohorts (worst `-7.5%`); library-free DIA protein groups dipped across 13 cohorts (worst `-4.6%`); phosphosites moved `1,411 -> 1,345` in DIA phospho (`0.54% -> 1.14%` empirical FLR) and `232/241/183 -> 221/211/173` in synthetic HCD pools; protein-group entrapment error exceeds `1%` in 18 of 21 entrapped searches (max `4.46%`) while all 21 precursor/PSM eFDPs stay `< 1.0%`; four negative-control classes return `0` false calls and five decoy seeds change `9–20%` of calls.
+
 ## [0.20.2] - 2026-12-31
 
 ### Fixed

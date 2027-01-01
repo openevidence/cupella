@@ -45,10 +45,13 @@ class Judge:
             full_s = np.zeros(base.shape[0], dtype=np.float64)
             full_s[rows[kept]] = start_compact
             start_compact = full_s
+        self._evidence.drop_training_scratch()
         self._trees = ext.fit_hgb_indexed_cpp(
             base, more, rows[kept], label[kept], columns, _TREES, _STEP, _SHRINK, _DEPTH, 2 ** _DEPTH - 1, _LEAF, seed, n_threads,
             start_compact, _SHARE, weight,
         )
+        del rows, label, odds, far, kept_far_mask, kept, weight, start_compact
+        ext.give_back_memory()
 
     @property
     def n_columns(self) -> int:

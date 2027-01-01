@@ -14,8 +14,8 @@ from cupella import _cupella_ext as ext, library
 @pytest.mark.parametrize('n_decoys', [0, 3])
 def test_digest_family_round_trip(n_decoys):
     # The first peptide has no valid decoys. The next two are one I/L family.
-    seqs = ['AAAAAAAAK', 'FCILMSTQK', 'FCLLMSTQK', 'QCWPSAGK', 'W' * 35]
-    db = ext.build_digest_db(list('abcde'), seqs, 7, 35, 0, n_decoys, True, True, True, 2, True, True, 2,
+    seqs = ['AAAAAAAAK', 'FCILMSTQK', 'FCLLMSTQK', 'QCWPSAGK', 'W' * 55]
+    db = ext.build_digest_db(list('abcde'), seqs, 7, 60, 0, n_decoys, True, True, True, 2, True, True, 2,
                              [(2, '', -3.25)])
     ids, pairs, ranks, original, mass, missed = db.peptidoform_summary()
     positions, types = db.peptidoform_modifications()
@@ -41,7 +41,7 @@ def test_digest_family_round_trip(n_decoys):
         for residue in target:
             base += library.AA_MASS[residue]
         where = np.flatnonzero(ids == j)
-        if target == 'W' * 35:
+        if target == 'W' * 55:
             assert not where.size  # no forms in the mass range
             continue
         sites = [(len(text) - 1, 4)]
@@ -70,7 +70,7 @@ def test_second_isobaric_code_breaks_mass_ties():
     mods = [(0, 'MW', -16.25), (0, 'W', -16.25)]
     packed = []
     for threads, values in [(1, seqs), (4, seqs[::-1])]:
-        db = ext.build_digest_db(values, values, 7, 35, 0, 3, True, True, True, 2, True, True, threads, mods)
+        db = ext.build_digest_db(values, values, 7, 60, 0, 3, True, True, True, 2, True, True, threads, mods)
         ids, _, _, _, mass, _ = db.peptidoform_summary()
         pos, code = db.peptidoform_modifications()
         assert len(mass) > 65536 and np.all(mass > 0)

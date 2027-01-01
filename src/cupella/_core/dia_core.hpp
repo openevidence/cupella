@@ -22,6 +22,13 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+#if defined(__linux__) && defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 #if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && !defined(__SANITIZE_ADDRESS__)
 #define CUPELLA_IRLS_CLONES __attribute__((target_clones("default", "avx2", "avx512f"), noinline))
@@ -605,6 +612,197 @@ struct PackedDiaHits {
     std::vector<float> frag_areas; // n * 12
     std::vector<float> X_base;     // n * 101
     std::vector<float> mobility;   // n * 3, or empty: see DiaPeakHit
+};
+
+inline size_t packed_dia_hits_bytes(const PackedDiaHits& p) noexcept {
+    if (p.n == 0) return 0;
+    return p.prec_idx.size() * sizeof(int32_t)
+        + p.peak_rank.size() * sizeof(int32_t)
+        + p.apex_scan_idx.size() * sizeof(int32_t)
+        + p.rt_apex.size() * sizeof(float)
+        + p.fwhm_scans.size() * sizeof(float)
+        + p.is_staggered.size() * sizeof(uint8_t)
+        + p.rank_score.size() * sizeof(double)
+        + p.frag_med_ppm.size() * sizeof(float)
+        + p.frag_mad_ppm.size() * sizeof(float)
+        + p.ms1_ppm.size() * sizeof(float)
+        + p.ms1_area.size() * sizeof(float)
+        + p.xic_area.size() * sizeof(float)
+        + p.frag_areas.size() * sizeof(float)
+        + p.X_base.size() * sizeof(float)
+        + p.mobility.size() * sizeof(float);
+}
+
+// Move-only RAII container holding per-strip PackedDiaHits either in RAM (small runs)
+// or streamed to an immediately-unlinked temp file with POSIX_FADV_DONTNEED so large
+// 4D timsTOF / large-FASTA Pass-2 extractions never hold 2x copies or bloat page cache.
+struct SpilledDiaChunks {
+    struct Slot {
+        size_t n = 0;
+        int64_t file_off = -1;
+        size_t file_bytes = 0;
+        bool has_mobility = false;
+    };
+    std::vector<PackedDiaHits> chunks;
+    std::vector<Slot> slots;
+    int spill_fd = -1;
+    int64_t write_pos = 0;
+    size_t ram_bytes = 0;
+    bool has_any_mobility = false;
+    size_t spill_threshold_bytes = static_cast<size_t>(256) << 20; // 256 MiB
+
+    SpilledDiaChunks() = default;
+    explicit SpilledDiaChunks(size_t ns, size_t thresh = (static_cast<size_t>(256) << 20))
+        : chunks(ns), slots(ns), spill_threshold_bytes(thresh) {}
+    SpilledDiaChunks(const SpilledDiaChunks&) = delete;
+    SpilledDiaChunks& operator=(const SpilledDiaChunks&) = delete;
+    SpilledDiaChunks(SpilledDiaChunks&& o) noexcept
+        : chunks(std::move(o.chunks)), slots(std::move(o.slots)), spill_fd(o.spill_fd),
+          write_pos(o.write_pos), ram_bytes(o.ram_bytes), has_any_mobility(o.has_any_mobility),
+          spill_threshold_bytes(o.spill_threshold_bytes) {
+        o.spill_fd = -1; o.write_pos = 0; o.ram_bytes = 0;
+    }
+    SpilledDiaChunks& operator=(SpilledDiaChunks&& o) noexcept {
+        if (this != &o) {
+            close_spill();
+            chunks = std::move(o.chunks); slots = std::move(o.slots);
+            spill_fd = o.spill_fd; write_pos = o.write_pos; ram_bytes = o.ram_bytes;
+            has_any_mobility = o.has_any_mobility; spill_threshold_bytes = o.spill_threshold_bytes;
+            o.spill_fd = -1; o.write_pos = 0; o.ram_bytes = 0;
+        }
+        return *this;
+    }
+    ~SpilledDiaChunks() { close_spill(); }
+
+    void close_spill() noexcept {
+#if !defined(_WIN32)
+        if (spill_fd >= 0) {
+#if defined(__linux__)
+            (void)::posix_fadvise(spill_fd, 0, 0, POSIX_FADV_DONTNEED);
+#endif
+            ::close(spill_fd);
+            spill_fd = -1;
+        }
+#endif
+    }
+
+    static bool write_all(int fd, const void* ptr, size_t len, int64_t& pos) noexcept {
+#if !defined(_WIN32)
+        const uint8_t* p = static_cast<const uint8_t*>(ptr);
+        while (len > 0) {
+            const ssize_t w = ::pwrite(fd, p, len, static_cast<off_t>(pos));
+            if (w <= 0) {
+                if (w < 0 && errno == EINTR) continue;
+                return false;
+            }
+            p += static_cast<size_t>(w);
+            pos += static_cast<int64_t>(w);
+            len -= static_cast<size_t>(w);
+        }
+        return true;
+#else
+        (void)fd; (void)ptr; (void)len; (void)pos; return false;
+#endif
+    }
+
+    static bool read_all(int fd, void* ptr, size_t len, int64_t& pos) noexcept {
+#if !defined(_WIN32)
+        uint8_t* p = static_cast<uint8_t*>(ptr);
+        while (len > 0) {
+            const ssize_t r = ::pread(fd, p, len, static_cast<off_t>(pos));
+            if (r <= 0) {
+                if (r < 0 && errno == EINTR) continue;
+                return false;
+            }
+            p += static_cast<size_t>(r);
+            pos += static_cast<int64_t>(r);
+            len -= static_cast<size_t>(r);
+        }
+        return true;
+#else
+        (void)fd; (void)ptr; (void)len; (void)pos; return false;
+#endif
+    }
+
+    bool ensure_fd() {
+#if !defined(_WIN32)
+        if (spill_fd >= 0) return true;
+        const char* tdir = std::getenv("TMPDIR");
+        if (!tdir || !tdir[0]) tdir = "/tmp";
+        std::string tmpl = std::string(tdir) + "/cupella_dia_spill_XXXXXX";
+        std::vector<char> buf(tmpl.begin(), tmpl.end());
+        buf.push_back('\0');
+        int fd = ::mkstemp(buf.data());
+        if (fd < 0) return false;
+        ::unlink(buf.data());
+        spill_fd = fd;
+        write_pos = 0;
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    bool spill_slot(size_t wi) {
+        auto& c = chunks[wi];
+        if (c.n == 0) return true;
+        if (!ensure_fd()) return false;
+        const int64_t start_pos = write_pos;
+        const bool hm = !c.mobility.empty();
+        bool ok = true;
+        ok = ok && write_all(spill_fd, c.prec_idx.data(), c.prec_idx.size() * sizeof(int32_t), write_pos);
+        ok = ok && write_all(spill_fd, c.peak_rank.data(), c.peak_rank.size() * sizeof(int32_t), write_pos);
+        ok = ok && write_all(spill_fd, c.apex_scan_idx.data(), c.apex_scan_idx.size() * sizeof(int32_t), write_pos);
+        ok = ok && write_all(spill_fd, c.rt_apex.data(), c.rt_apex.size() * sizeof(float), write_pos);
+        ok = ok && write_all(spill_fd, c.fwhm_scans.data(), c.fwhm_scans.size() * sizeof(float), write_pos);
+        ok = ok && write_all(spill_fd, c.is_staggered.data(), c.is_staggered.size() * sizeof(uint8_t), write_pos);
+        ok = ok && write_all(spill_fd, c.rank_score.data(), c.rank_score.size() * sizeof(double), write_pos);
+        ok = ok && write_all(spill_fd, c.frag_med_ppm.data(), c.frag_med_ppm.size() * sizeof(float), write_pos);
+        ok = ok && write_all(spill_fd, c.frag_mad_ppm.data(), c.frag_mad_ppm.size() * sizeof(float), write_pos);
+        ok = ok && write_all(spill_fd, c.ms1_ppm.data(), c.ms1_ppm.size() * sizeof(float), write_pos);
+        ok = ok && write_all(spill_fd, c.ms1_area.data(), c.ms1_area.size() * sizeof(float), write_pos);
+        ok = ok && write_all(spill_fd, c.xic_area.data(), c.xic_area.size() * sizeof(float), write_pos);
+        ok = ok && write_all(spill_fd, c.frag_areas.data(), c.frag_areas.size() * sizeof(float), write_pos);
+        ok = ok && write_all(spill_fd, c.X_base.data(), c.X_base.size() * sizeof(float), write_pos);
+        if (hm) ok = ok && write_all(spill_fd, c.mobility.data(), c.mobility.size() * sizeof(float), write_pos);
+        if (!ok) return false;
+        const size_t nbytes = static_cast<size_t>(write_pos - start_pos);
+#if defined(__linux__)
+        (void)::posix_fadvise(spill_fd, static_cast<off_t>(start_pos), static_cast<off_t>(nbytes), POSIX_FADV_DONTNEED);
+#endif
+        slots[wi] = Slot{c.n, start_pos, nbytes, hm};
+        const size_t b = packed_dia_hits_bytes(c);
+        ram_bytes = (ram_bytes >= b) ? (ram_bytes - b) : 0;
+        c = PackedDiaHits{};
+        return true;
+    }
+
+    void store(size_t wi, PackedDiaHits&& ch) {
+        if (ch.n == 0) return;
+        if (!ch.mobility.empty()) has_any_mobility = true;
+        const size_t b = packed_dia_hits_bytes(ch);
+        chunks[wi] = std::move(ch);
+        slots[wi] = Slot{chunks[wi].n, -1, 0, !chunks[wi].mobility.empty()};
+        ram_bytes += b;
+        if (spill_fd >= 0 || ram_bytes > spill_threshold_bytes) {
+            if (spill_fd < 0) {
+                for (size_t k = 0; k < chunks.size(); ++k) {
+                    if (chunks[k].n > 0) (void)spill_slot(k);
+                }
+            } else {
+                (void)spill_slot(wi);
+            }
+#if defined(__linux__) && defined(__GLIBC__)
+            ::malloc_trim(0);
+#endif
+        }
+    }
+
+    size_t total_rows() const noexcept {
+        size_t tot = 0;
+        for (const auto& s : slots) tot += s.n;
+        return tot;
+    }
 };
 
 // The columns that judge a candidate.
@@ -1390,7 +1588,7 @@ inline std::vector<DiaPeakHit> score_dia_strip_cached(
                         pref[j] = acc;
                     }
                     if (aa_ok) {
-                        const int max_fz = (pz >= 3) ? 2 : 1;
+                        const int max_fz = std::max(1, std::min(pz - 1, 4));
                         int32_t c_lo = nws32, c_hi = -1;
                         int32_t kept_tc[16];
                         int n_kept_tc = 0;
@@ -2977,7 +3175,7 @@ inline std::vector<DiaPeakHit> score_dia_window_indexed(
 // Score all cached DIA strips in one C++ call, returning compact packed chunks in deterministic strip order.
 // Parallelizes across strips (sorted by descending workload) when n_active >= nt for L2/L3 cache locality
 // and zero inner-strip OpenMP barrier overhead; 1t == Nt bit-identical.
-inline std::vector<PackedDiaHits> score_dia_all_strips_packed(
+inline SpilledDiaChunks score_dia_all_strips_spilled(
     const DiaRunIndex& ridx,
     const int64_t* strip_prec_off,
     const int32_t* strip_prec_ids,
@@ -3013,8 +3211,8 @@ inline std::vector<PackedDiaHits> score_dia_all_strips_packed(
     const CandidateGate* gate = nullptr
 ) {
     const size_t ns = ridx.strips.size();
-    std::vector<PackedDiaHits> chunks(ns);
-    if (ns == 0) return chunks;
+    SpilledDiaChunks out(ns);
+    if (ns == 0) return out;
     std::vector<std::pair<int64_t, size_t>> order;
     order.reserve(ns);
     for (size_t wi = 0; wi < ns; ++wi) {
@@ -3023,7 +3221,7 @@ inline std::vector<PackedDiaHits> score_dia_all_strips_packed(
             order.emplace_back(cnt, wi);
         }
     }
-    if (order.empty()) return chunks;
+    if (order.empty()) return out;
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) {
         return a.first > b.first || (a.first == b.first && a.second < b.second);
     });
@@ -3101,30 +3299,63 @@ inline std::vector<PackedDiaHits> score_dia_all_strips_packed(
                     hits, strip, lib_frag_off, lib_frag_mz, lib_frag_int, ms2_tol_ppm, sigma_scans, nt,
                     lib_pair_id, run_nnls, lib_pred_rt, rt_sigma, mobility_sigma, mobility_slice, gate
                 );
-                chunks[wi] = pack_dia_hits_vec(hits, ms2_tol_ppm, ms1_sig_ppm, strip.ms2_idx.has_mobility, nt);
+                auto ch = pack_dia_hits_vec(hits, ms2_tol_ppm, ms1_sig_ppm, strip.ms2_idx.has_mobility, nt);
+                std::vector<DiaPeakHit>().swap(hits);
+                out.store(wi, std::move(ch));
             }
             w0 = w1;
         }
-        return chunks;
+        return out;
     }
 
-    const bool par_strips = (static_cast<int>(order.size()) >= 2 * nt && nt > 1);
+    // Demand-paged 4D runs (ridx.run != nullptr) process one strip at a time parallelized across
+    // all `nt` threads inside strip/survey/scoring/packing so at most 1 unpacked DiaStripCache,
+    // 1 survey index, and 1 unpacked std::vector<DiaPeakHit> are live at any instant (0.0-ULP exact).
+    const bool par_strips = (ridx.run == nullptr && static_cast<int>(order.size()) >= 2 * nt && nt > 1);
     const int inner_nt = par_strips ? 1 : nt;
+    if (!par_strips) {
+        for (int64_t oi = 0; oi < static_cast<int64_t>(order.size()); ++oi) {
+            size_t wi = order[static_cast<size_t>(oi)].second;
+            int64_t s0 = strip_prec_off[wi];
+            int64_t cnt = strip_prec_off[wi + 1] - s0;
+            {
+                const DiaStripCache now = ridx.run != nullptr ? ridx.strip(wi, inner_nt) : DiaStripCache{};
+                const DiaStripCache& strip = ridx.run != nullptr ? now : ridx.strips[wi];
+                const auto survey = ridx.packed ? ridx.survey_window(strip_prec_ids + s0, cnt, lib_prec_mz, lib_prec_charge,
+                    lib_rt_lo, lib_rt_hi, ms1_tol_ppm, ms1_shift_ppm, inner_nt) : MzInvertedIndex{};
+                std::vector<DiaPeakHit> hits = score_dia_strip_cached(
+                    strip, ridx.packed ? survey : ridx.ms1_idx, cnt, strip_prec_ids + s0,
+                    lib_prec_mz, lib_prec_charge, lib_rt_lo, lib_rt_hi,
+                    lib_frag_off, lib_frag_mz, lib_frag_int,
+                    ms2_tol_ppm, ms2_shift_ppm, ms1_tol_ppm, ms1_shift_ppm,
+                    sigma_scans, top_p, inner_nt, raw_pick_mix,
+                    lib_pair_id, seq_buf, seq_off, lib_use_xby, run_nnls,
+                    lib_pred_rt, rt_sigma, min_frag_hits, ms2_sig_ppm, true, lib_mobility_lo, lib_mobility_hi, mobility_sigma, mobility_slice, gate
+                );
+                if (!hits.empty()) {
+                    auto ch = pack_dia_hits_vec(hits, ms2_tol_ppm, ms1_sig_ppm, strip.ms2_idx.has_mobility, inner_nt);
+                    std::vector<DiaPeakHit>().swap(hits);
+                    out.store(wi, std::move(ch));
+                }
+            }
+#if defined(__linux__) && defined(__GLIBC__)
+            if (ridx.run != nullptr) ::malloc_trim(0);
+#endif
+        }
+        return out;
+    }
+
+    std::vector<PackedDiaHits> par_out(ns);
 #ifdef _OPENMP
-    #pragma omp parallel for num_threads(nt) schedule(dynamic, 1) if(par_strips)
-#else
-    (void)par_strips;
+    #pragma omp parallel for num_threads(nt) schedule(dynamic, 1)
 #endif
     for (int64_t oi = 0; oi < static_cast<int64_t>(order.size()); ++oi) {
         size_t wi = order[static_cast<size_t>(oi)].second;
         int64_t s0 = strip_prec_off[wi];
         int64_t cnt = strip_prec_off[wi + 1] - s0;
-        const DiaStripCache now = ridx.run != nullptr ? ridx.strip(wi, inner_nt) : DiaStripCache{};
-        const DiaStripCache& strip = ridx.run != nullptr ? now : ridx.strips[wi];
-        const auto survey = ridx.packed ? ridx.survey_window(strip_prec_ids + s0, cnt, lib_prec_mz, lib_prec_charge,
-            lib_rt_lo, lib_rt_hi, ms1_tol_ppm, ms1_shift_ppm, inner_nt) : MzInvertedIndex{};
+        const DiaStripCache& strip = ridx.strips[wi];
         std::vector<DiaPeakHit> hits = score_dia_strip_cached(
-            strip, ridx.packed ? survey : ridx.ms1_idx, cnt, strip_prec_ids + s0,
+            strip, ridx.ms1_idx, cnt, strip_prec_ids + s0,
             lib_prec_mz, lib_prec_charge, lib_rt_lo, lib_rt_hi,
             lib_frag_off, lib_frag_mz, lib_frag_int,
             ms2_tol_ppm, ms2_shift_ppm, ms1_tol_ppm, ms1_shift_ppm,
@@ -3133,10 +3364,13 @@ inline std::vector<PackedDiaHits> score_dia_all_strips_packed(
             lib_pred_rt, rt_sigma, min_frag_hits, ms2_sig_ppm, true, lib_mobility_lo, lib_mobility_hi, mobility_sigma, mobility_slice, gate
         );
         if (!hits.empty()) {
-            chunks[wi] = pack_dia_hits_vec(hits, ms2_tol_ppm, ms1_sig_ppm, strip.ms2_idx.has_mobility, inner_nt);
+            par_out[wi] = pack_dia_hits_vec(hits, ms2_tol_ppm, ms1_sig_ppm, strip.ms2_idx.has_mobility, inner_nt);
         }
     }
-    return chunks;
+    for (size_t wi = 0; wi < ns; ++wi) {
+        if (par_out[wi].n > 0) out.store(wi, std::move(par_out[wi]));
+    }
+    return out;
 }
 
 // Backwards-compatible wrapper building a temporary MS1 index when called standalone.

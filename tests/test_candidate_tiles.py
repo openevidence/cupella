@@ -107,7 +107,7 @@ def _clean(run: object, spectrum: int, queries: list[tuple[int, int, float]], s:
 
 def _rough(c: dict, s: Settings, seq: str, delta: np.ndarray, mass: float, target: float, z: int, isotope: int) -> tuple[float, int]:
     """Rough score of one candidate, and its number of matched b and y ions."""
-    from math import exp, expm1, lgamma, log, log1p, sqrt
+    from math import exp, exp, expm1, lgamma, log, log1p, sqrt
 
     n = len(seq)
     prefix = np.cumsum(np.array([MASS[a] + (CARBAM if a == "C" else 0.0) for a in seq]) + delta)
@@ -117,8 +117,8 @@ def _rough(c: dict, s: Settings, seq: str, delta: np.ndarray, mass: float, targe
     if s.include_phospho_nl:
         ions += [(prefix[k] - H3PO4 + PROTON, "", 1.0) for k in range(1, n - 1) if phospho[k] > 0]
         ions += [(total - prefix[k] + WATER - H3PO4 + PROTON, "", 1.0) for k in range(0, n - 2) if phospho[-1] > phospho[k]]
-    if z >= 3:
-        ions += [((prefix[k] + 2 * PROTON) / 2, "b", 0.75) for k in range(1, n - 1)] + [((total - prefix[k] + WATER + 2 * PROTON) / 2, "y", 0.75) for k in range(0, n - 2)]
+    for fz in range(2, min(4, max(1, z - 1)) + 1):
+        ions += [((prefix[k] + fz * PROTON) / fz, "b", 0.75) for k in range(1, n - 1)] + [((total - prefix[k] + WATER + fz * PROTON) / fz, "y", 0.75) for k in range(0, n - 2)]
     ions.append((MASS[seq[-1]] + (CARBAM if seq[-1] == "C" else 0.0) + WATER + PROTON, "", 1.0))
     chance = lambda w, half: min(max(-expm1(-min(2 * half * c["density"][w], 50.0)), 1e-9), 0.999999)
     evidence = signal = current = 0.0
@@ -151,7 +151,7 @@ def _rough(c: dict, s: Settings, seq: str, delta: np.ndarray, mass: float, targe
         background += part * inside.sum()
         variance += max(1e-6, part * (inside**2).sum() - (part * inside.sum()) ** 2)
     miss, background, variance = 0.30 * miss / len(windows), background / len(windows), variance / len(windows)
-    one, two = 2 * n - 3, (2 * n - 4 if z >= 3 else 0)
+    one, two = 2 * n - 3, max(0, min(4, max(1, z - 1)) - 1) * (2 * n - 4)
     x, v = signal - background * (one + 0.75 * two), variance * (one + 0.5625 * two)
     surprise = (v + x) * log((v + x) / v) - x if x > 0 else x / sqrt(max(1.0, v))
     ppm = 1e6 * (target - mass) / (target + z * PROTON) / max(0.8, s.pre_sigma_ppm) if s.pre_sigma_ppm > 0 else 0.0
@@ -163,14 +163,15 @@ def _rough(c: dict, s: Settings, seq: str, delta: np.ndarray, mass: float, targe
 
 def _full(c: dict, s: Settings, seq: str, delta: np.ndarray, mass: float, pmz: float, z: int, isotope: int) -> dict:
     """Full score of one candidate with everything it is made of."""
-    from math import expm1, lgamma, log, log1p, sqrt
+    exp_b = exp_y = 0.0
+    from math import exp, expm1, lgamma, log, log1p, sqrt
 
     n = len(seq)
     prefix = np.cumsum(np.array([MASS[a] + (CARBAM if a == "C" else 0.0) for a in seq]) + delta)
     total = prefix[-1]
     phospho = np.cumsum([(abs(d - PHOSPHO) < 1e-3) and a in "ST" for a, d in zip(seq, delta)])
     series: list[list[tuple[float, str, int]]] = []
-    for f in (1, 2) if z >= 3 else (1,):
+    for f in range(1, min(4, max(1, z - 1)) + 1):
         b, y = [], []
         for k in range(1, n - 1):
             b.append(((prefix[k] + f * PROTON) / f, "b", f))
@@ -215,9 +216,11 @@ def _full(c: dict, s: Settings, seq: str, delta: np.ndarray, mass: float, pmz: f
             b = min(int(at // 100), 39)
             chance = min(max(-expm1(-min(2 * half * c["density"][b], 50.0)), 1e-9), 0.999999)
             o["poisson_ll"] += log(chance) * chance * c["weight"][b]
+            if kind == "b": exp_b += chance
+            elif kind == "y": exp_y += chance
             o["n_theo"] += 1
             if k < 0:
-                run = run if kind == "" or f == 2 else 0
+                run = run if kind == "" or f >= 2 else 0
                 continue
             o["poisson_ll"] -= log(chance) * (0.5 + 0.5 * root[k] / root.max())
             matched += v[k]
@@ -229,13 +232,34 @@ def _full(c: dict, s: Settings, seq: str, delta: np.ndarray, mass: float, pmz: f
                 o["frag_mass_ll"] += min(2.5, max(-2.5, log(0.7978845608028654 * half / sigma) - 2.5 * log1p(0.25 * e * e)))
             if kind == "":
                 continue
-            o["n_" + kind + ("2" if f == 2 else "")] += 1
+            o["n_" + kind + ("2" if f >= 2 else "")] += 1
             if f == 1:
                 run += 1
                 pairs += run >= 2
                 runs.append(run)
     nb, ny = o["n_b"] + o["n_b2"], o["n_y"] + o["n_y2"]
-    o["hyperscore"] = lgamma(nb + 1) + lgamma(ny + 1) + log(100 * matched / v.max()) if nb + ny > 0 else 0.0
+    def _cllr(k_obs, mu_bg):
+        if k_obs <= 0:
+            return 0.0
+        mu = max(1e-6, mu_bg)
+        n_v = float(k_obs)
+        if n_v <= mu:
+            term = exp(-mu)
+            cdf = term
+            for kk in range(1, int(k_obs)):
+                term *= mu / kk
+                cdf += term
+            return -log(max(1e-300, 1.0 - cdf))
+        log_lead = -mu + n_v * log(mu) - lgamma(n_v + 1.0)
+        s_v = 1.0
+        ratio = 1.0
+        for jj in range(1, 65):
+            ratio *= mu / (n_v + jj)
+            s_v += ratio
+            if ratio <= 1e-12 * s_v:
+                break
+        return max(0.0, -(log_lead + log(s_v)))
+    o["hyperscore"] = _cllr(nb, exp_b) + _cllr(ny, exp_y) + log(100 * matched / v.max()) if nb + ny > 0 else 0.0
     x, u = o["xcorr"], max(1e-6, variance)
     o["xcorr_z"] = (u + x) * log1p(x / u) - x if x > 0 else x / sqrt(max(1.0, variance))
     current = v[kept].sum()

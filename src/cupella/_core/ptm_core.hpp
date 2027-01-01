@@ -311,7 +311,7 @@ inline SpectraRun build_xic_filtered_dia_ptm_run(
                 pref[i] = tot_m;
             }
             const double kp_m = static_cast<double>(std::max<int32_t>(0, req_k_phospho[ri])) * 79.966331;
-            const int max_fz = (req_charges[ri] >= 3) ? 2 : 1;
+            const int max_fz = std::max(1, std::min(req_charges[ri] - 1, 4));
             std::vector<double> shared_mzs;
             shared_mzs.reserve(4 * L);
             for (size_t cut = 1; cut < L; ++cut) {

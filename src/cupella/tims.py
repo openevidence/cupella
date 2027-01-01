@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -140,9 +141,19 @@ def _read_tims_tables(ext: Any, folder: Path, t: _Tables, n_threads: int = 0, co
     survey = survey[np.argsort(minute[survey], kind="stable")]
     sample = survey[np.unique(np.linspace(0.2 * survey.size, 0.8 * survey.size, 8).astype(np.int64))] if survey.size > 10 else survey
     spread = _spread(ext, path, offset, scans, sample.astype(np.int32)) if sample.size else (8.0, 1.0)
-    return ext.read_tims(
+    run_out = ext.read_tims(
         path, offset, scans, frames["T1"].to_numpy(np.float64), frames["T2"].to_numpy(np.float64), _mass_scale(t, int(frames["MzCalibration"].iloc[0])), mobility,
         pieces["frame"].to_numpy(np.int32), pieces["spectrum"].to_numpy(np.int32), pieces["from"].to_numpy(np.int32), pieces["to"].to_numpy(np.int32),
         first["level"].to_numpy(np.uint8), first["minute"].to_numpy(np.float32), first["precursor"].to_numpy(np.float64), first["lower"].to_numpy(np.float64), first["upper"].to_numpy(np.float64), first["charge"].to_numpy(np.int32),
         spread, LEAST_POINTS, (int(frames["NumPeaks"].iloc[np.unique(pieces["frame"].to_numpy())].sum()) if len(pieces) else 0), n_threads, (bool(len(windows)) and not len(pasef)) if compact is None else compact,
     )
+    if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
+        try:
+            _fd = os.open(path, os.O_RDONLY)
+            try:
+                os.posix_fadvise(_fd, 0, 0, os.POSIX_FADV_DONTNEED)
+            finally:
+                os.close(_fd)
+        except OSError:
+            pass
+    return run_out

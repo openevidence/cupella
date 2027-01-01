@@ -721,7 +721,7 @@ def test_cli_pbx_subcommands_and_error_handling(tmp_path: Path, capsys) -> None:
 
 def test_cupella_search_signature_unchanged() -> None:
     params = list(inspect.signature(cupella.search).parameters.keys())
-    assert len(params) == 11
+    assert len(params) == 12
     assert params == [
         "spectra",
         "fasta",
@@ -734,6 +734,7 @@ def test_cupella_search_signature_unchanged() -> None:
         "threads",
         "label_impurities",
         "decoy_seed",
+        "max_mods",
     ]
 
 

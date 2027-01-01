@@ -103,18 +103,54 @@ def ref_score_psm(
         else:
             pll += 0.25 * math.log(1.0 - p_hit)
 
-    max_fz = 2 if charge >= 3 else 1
+    exp_b = 0.0
+    exp_y = 0.0
+
+    def _p_bg(tmz: float) -> float:
+        b = int(tmz / 100.0)
+        rho = (bins[b] if 0 <= b < 40 else 0) / 100.0
+        half = max(frag_tol_da, tmz * frag_tol_ppm * 1e-6)
+        return min(0.5, max(1e-6, 1.0 - math.exp(-rho * 2.0 * half)))
+
+    def _poisson_surprise(k_obs: int, mu: float) -> float:
+        if k_obs <= 0:
+            return 0.0
+        mu_c = max(1e-6, mu)
+        if k_obs == 1:
+            return -math.log(max(1e-300, -math.expm1(-mu_c)))
+        if mu_c >= k_obs:
+            cdf = math.exp(-mu_c)
+            term = cdf
+            for j in range(1, k_obs):
+                term *= mu_c / j
+                cdf += term
+            return -math.log(max(1e-300, 1.0 - cdf))
+        log_pk = k_obs * math.log(mu_c) - mu_c - math.lgamma(k_obs + 1.0)
+        s = 1.0
+        ratio = 1.0
+        for j in range(1, 32):
+            ratio *= mu_c / (k_obs + j)
+            s += ratio
+            if ratio < 1e-12 * s:
+                break
+        return max(0.0, -(log_pk + math.log(s)))
+
+    max_fz = max(1, min(charge - 1, 4))
     for fz in range(1, max_fz + 1):
         for k in range(1, L - 1):
-            check((pref[k] + fz * MASS_PROTON) / fz, True, fz == 1)
+            tmz = (pref[k] + fz * MASS_PROTON) / fz
+            exp_b += _p_bg(tmz)
+            check(tmz, True, True)
         for k in range(1, L - 1):
             cut = L - 1 - k
             ym = (tot - pref[cut - 1]) + MASS_H2O
-            check((ym + fz * MASS_PROTON) / fz, False, fz == 1)
+            tmz = (ym + fz * MASS_PROTON) / fz
+            exp_y += _p_bg(tmz)
+            check(tmz, False, True)
     check(AA[seq[-1]] + (mods.get(L - 1, 0.0) if mods else 0.0) + MASS_H2O + MASS_PROTON, False, False)
     hs = 0.0
     if n_b + n_y > 0:
-        hs = math.lgamma(n_b + 1.0) + math.lgamma(n_y + 1.0) + math.log(max(1e-12, (matched_i / max_i) * 100.0))
+        hs = _poisson_surprise(n_b, exp_b) + _poisson_surprise(n_y, exp_y) + math.log(max(1e-12, (matched_i / max_i) * 100.0))
     return {"hyperscore": hs, "poisson_ll": pll, "n_b": float(n_b), "n_y": float(n_y), "matched_int_frac": min(1.0, matched_i / tic)}
 
 

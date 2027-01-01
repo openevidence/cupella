@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.20.2"
+__version__ = "0.22.0"
 
 from ._pbx import PbxError, PbxReader, is_pbx_source
 from .engine import CupellaResult, export_own_library, search

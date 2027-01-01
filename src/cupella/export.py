@@ -1220,7 +1220,14 @@ def export_mzidentml(result: Any, output_dir: str | Path, *, max_q: float | None
         cols = set(df.columns)
         for idx_i, (idx_r, row) in enumerate(df.iterrows()):
             rid = str(row["run_id"]) if "run_id" in cols else run_ids_ordered[0]
-            scan = str(row["scan_num"]) if "scan_num" in cols else str(idx_i + 1)
+            if "scan_num" in cols and pd.notna(row["scan_num"]):
+                scan = str(int(row["scan_num"]))
+            elif "apex_scan_idx" in cols and pd.notna(row["apex_scan_idx"]):
+                scan = str(int(row["apex_scan_idx"]))
+            elif "spec_idx" in cols and pd.notna(row["spec_idx"]):
+                scan = str(int(row["spec_idx"]))
+            else:
+                scan = str(idx_i + 1)
             sd_ref = sd_id_by_run.get(rid, "SD_1")
             sir = ET.SubElement(sil, "SpectrumIdentificationResult", {
                 "id": f"SIR_{idx_i + 1}", "spectrumID": f"scan={scan}", "spectraData_ref": sd_ref,

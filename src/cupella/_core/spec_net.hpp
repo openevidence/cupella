@@ -39,14 +39,14 @@ constexpr int kCharges = 5;         // precursor charge 1..5+
 constexpr int kBondGlobal = 8;      // bond/peptide scalar physics features
 constexpr int kBondIn = 4 * kDim + kBondGlobal;   // [h_{b-1}, h_b, mean(h_{0..b-1}), mean(h_{b..L-1}), g_b] = 136
 constexpr int kBondHid = 64;
-constexpr int kSlots = 8;           // (loss in 0..1) * 4 + (frag_z - 1) * 2 + (type in 0..1: b=0, y=1)
+constexpr int kSlots = 16;          // (loss in 0..1) * 8 + (frag_z - 1) * 2 + (type in 0..1: b=0, y=1) for fz in 1..4
 constexpr int kBatch = 64;
 constexpr int kChunks = 16;
 
 inline int ion_slot(int type, int frag_charge, int loss) noexcept {
-    if (type < 0 || type > 1 || frag_charge < 1 || frag_charge > 2) return -1;
+    if (type < 0 || type > 1 || frag_charge < 1 || frag_charge > 4) return -1;
     const int l = loss != 0 ? 1 : 0;
-    return l * 4 + (frag_charge - 1) * 2 + type;
+    return l * 8 + (frag_charge - 1) * 2 + type;
 }
 
 inline uint64_t mix64(uint64_t x) noexcept {
@@ -535,7 +535,7 @@ inline double backward_sample(
     for (int64_t i = a; i < e; ++i) {
         const int bi = static_cast<int>(ds.bond[static_cast<size_t>(i)]) - 1;
         const int sl = static_cast<int>(ds.slot[static_cast<size_t>(i)]);
-        const double fi = ds.base_f[static_cast<size_t>(i)] + static_cast<double>(sc.bond_out[bi * kSlots + sl]);
+        const double fi = ds.base_f[static_cast<size_t>(i)] + ((bi >= 0 && bi < L - 1 && sl >= 0 && sl < kSlots) ? static_cast<double>(sc.bond_out[bi * kSlots + sl]) : 0.0);
         top = std::max(top, fi);
     }
     double sum_exp = 0.0;
@@ -545,7 +545,7 @@ inline double backward_sample(
     for (int64_t i = a; i < e; ++i) {
         const int bi = static_cast<int>(ds.bond[static_cast<size_t>(i)]) - 1;
         const int sl = static_cast<int>(ds.slot[static_cast<size_t>(i)]);
-        const double fi = ds.base_f[static_cast<size_t>(i)] + static_cast<double>(sc.bond_out[bi * kSlots + sl]);
+        const double fi = ds.base_f[static_cast<size_t>(i)] + ((bi >= 0 && bi < L - 1 && sl >= 0 && sl < kSlots) ? static_cast<double>(sc.bond_out[bi * kSlots + sl]) : 0.0);
         const double ev = std::exp(fi - top);
         p[i - a] = ev;
         sum_exp += ev;
@@ -570,7 +570,7 @@ inline double backward_sample(
         const float gf = static_cast<float>(0.5 * (pk - yk) + 0.5 * (s_cos * pk - sq));
         const int bi = static_cast<int>(ds.bond[static_cast<size_t>(a + k)]) - 1;
         const int sl = static_cast<int>(ds.slot[static_cast<size_t>(a + k)]);
-        sc.bond_out[bi * kSlots + sl] += gf;
+        if (bi >= 0 && bi < L - 1 && sl >= 0 && sl < kSlots) sc.bond_out[bi * kSlots + sl] += gf;
     }
 
     float* dbo = grad + kLay.o_bo;
@@ -670,7 +670,7 @@ inline std::pair<double, double> eval_dataset(
             for (int64_t i = a; i < e; ++i) {
                 const int bi = static_cast<int>(ds.bond[static_cast<size_t>(i)]) - 1;
                 const int sl = static_cast<int>(ds.slot[static_cast<size_t>(i)]);
-                const double fi = ds.base_f[static_cast<size_t>(i)] + (use_net ? static_cast<double>(sc.bond_out[bi * kSlots + sl]) : 0.0);
+                const double fi = ds.base_f[static_cast<size_t>(i)] + ((use_net && bi >= 0 && bi < L - 1 && sl >= 0 && sl < kSlots) ? static_cast<double>(sc.bond_out[bi * kSlots + sl]) : 0.0);
                 p_buf[static_cast<size_t>(i - a)] = fi;
                 top = std::max(top, fi);
             }

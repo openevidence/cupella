@@ -1,13 +1,15 @@
 {
   "repo": "openevidence/cupella",
   "method": "cupella",
-  "version": "0.20.1",
-  "base_tag": "v0.19.0",
-  "base_ref": "v0.19.0",
-  "base_sha": "7f66ca68242afe0036fa1f87a76934a635dcc920",
-  "base_src_sha256": "75bc273857e80e49e79332c2f7170cbd20640ebbbf4c528598f275a4bb2c3f1b",
-  "head_src_tree": "65dd1fa6946b5f06aa4b2f010d64001e66df5504",
-  "head_src_sha256": "f4ac8c1e6a7fe7be70e2e7a919e692dddf810459d77293306ad255a2269d9f69",
+  "version": "0.22.0",
+  "base_version": "0.20.2",
+  "base_tag": "v0.20.2",
+  "base_ref": "e332528901ad0f6e91ea2ed9fbb3829ada768fa0",
+  "base_sha": "e332528901ad0f6e91ea2ed9fbb3829ada768fa0",
+  "base_src_sha256": "65e1d7a0fa7b61f592308ac4ed11c8ac6b59eafa459d081f470554830c1f141b",
+  "head_src_tree": "d36f3cecf4fe5575235576dc820a3c1b725b70fe",
+  "head_src_sha256": "5baddcb7413bbb249e1f6e0b45289a965c15d3b76838d6b77e1848a23c2ca7fd",
+  "head_src_sha256_noprefix": "8363ea6f18d561a4d23c29c8b28ac37f0602f4e60219bc2a87e1a34b9de99b6e",
   "null_classes": {
     "depth": "present",
     "shuffle": "present",
@@ -15,2721 +17,2737 @@
     "role_swap": "present",
     "structureless": "present"
   },
+  "note": "Paired CUPELLA 0.20.2 (e3325289) -> 0.22.0 release benchmarks on matched CPU hardware (439 freshly re-measured metrics across 41 untouched receipts + 49 explicitly tagged carried_over_from='0.20.2' or baseline_version='0.16.0' rows = 488 paired metrics), plus top-level unpaired PRIDE PXD046085 32 GiB capability receipt. All four zero-FP negative-control classes return 0 false calls; 5-seed decoy variability is reported separately.",
   "metrics": [
     {
       "name": "relatives.human_vs_ecoli_entrap.disjoint_psm",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_ecoli_entrap.disjoint_pep",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_ecoli_entrap.raw_psm",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_ecoli_entrap.raw_pg",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_ecoli_entrap.wall_s",
-      "base": 12.19,
-      "head": 12.19,
+      "base": 12.2,
+      "head": 12.85,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_ecoli_entrap.vmhwm_mb",
-      "base": 1636.77,
-      "head": 1636.77,
+      "base": 1643.71,
+      "head": 1749.45,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.ecoli_vs_human_entrap.disjoint_psm",
-      "base": 326.0,
-      "head": 326.0,
+      "base": 326,
+      "head": 336,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.ecoli_vs_human_entrap.disjoint_pep",
-      "base": 189.0,
-      "head": 189.0,
+      "base": 189,
+      "head": 209,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.ecoli_vs_human_entrap.raw_psm",
-      "base": 390.0,
-      "head": 390.0,
+      "base": 390,
+      "head": 409,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.ecoli_vs_human_entrap.raw_pg",
-      "base": 44.0,
-      "head": 44.0,
+      "base": 44,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.ecoli_vs_human_entrap.wall_s",
-      "base": 21.62,
-      "head": 21.62,
+      "base": 21.81,
+      "head": 25.68,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.ecoli_vs_human_entrap.vmhwm_mb",
-      "base": 2422.55,
-      "head": 2422.55,
+      "base": 2392.4,
+      "head": 3085.21,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.hela_vs_arabidopsis.disjoint_psm",
-      "base": 135.0,
-      "head": 135.0,
+      "base": 135,
+      "head": 233,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.hela_vs_arabidopsis.disjoint_pep",
-      "base": 52.0,
-      "head": 52.0,
+      "base": 52,
+      "head": 88,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.hela_vs_arabidopsis.raw_psm",
-      "base": 808.0,
-      "head": 808.0,
+      "base": 808,
+      "head": 1020,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.hela_vs_arabidopsis.raw_pg",
-      "base": 168.0,
-      "head": 168.0,
+      "base": 168,
+      "head": 187,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.hela_vs_arabidopsis.wall_s",
-      "base": 29.52,
-      "head": 29.52,
+      "base": 29.45,
+      "head": 34.22,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.hela_vs_arabidopsis.vmhwm_mb",
-      "base": 2806.68,
-      "head": 2806.68,
+      "base": 2821.05,
+      "head": 3085.21,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_yeast.disjoint_psm",
-      "base": 124.0,
-      "head": 124.0,
+      "base": 124,
+      "head": 157,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_yeast.disjoint_pep",
-      "base": 22.0,
-      "head": 22.0,
+      "base": 22,
+      "head": 34,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_yeast.raw_psm",
-      "base": 2603.0,
-      "head": 2603.0,
+      "base": 2603,
+      "head": 2515,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_yeast.raw_pg",
-      "base": 136.0,
-      "head": 136.0,
+      "base": 136,
+      "head": 136,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_yeast.wall_s",
       "base": 31.87,
-      "head": 31.87,
+      "head": 36.97,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_yeast.vmhwm_mb",
-      "base": 2223.12,
-      "head": 2223.12,
+      "base": 2349.07,
+      "head": 2400.6,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_pombe.disjoint_psm",
-      "base": 130.0,
-      "head": 130.0,
+      "base": 130,
+      "head": 190,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_pombe.disjoint_pep",
-      "base": 18.0,
-      "head": 18.0,
+      "base": 18,
+      "head": 28,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_pombe.raw_psm",
-      "base": 3170.0,
-      "head": 3170.0,
+      "base": 3170,
+      "head": 2910,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_pombe.raw_pg",
-      "base": 142.0,
-      "head": 142.0,
+      "base": 142,
+      "head": 149,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_pombe.wall_s",
-      "base": 30.94,
-      "head": 30.94,
+      "base": 31.03,
+      "head": 35.81,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.human_vs_pombe.vmhwm_mb",
-      "base": 2557.68,
-      "head": 2557.68,
+      "base": 2582.51,
+      "head": 2755.87,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.ttof_vs_yeast.disjoint_psm",
-      "base": 103.0,
-      "head": 103.0,
+      "base": 103,
+      "head": 105,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.ttof_vs_yeast.disjoint_pep",
-      "base": 40.0,
-      "head": 40.0,
+      "base": 40,
+      "head": 53,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.ttof_vs_yeast.raw_psm",
-      "base": 400.0,
-      "head": 400.0,
+      "base": 400,
+      "head": 356,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.ttof_vs_yeast.raw_pg",
-      "base": 89.0,
-      "head": 89.0,
+      "base": 89,
+      "head": 82,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.ttof_vs_yeast.wall_s",
-      "base": 27.63,
-      "head": 27.63,
+      "base": 27.98,
+      "head": 39.76,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "relatives.ttof_vs_yeast.vmhwm_mb",
-      "base": 2557.68,
-      "head": 2557.68,
+      "base": 2582.51,
+      "head": 2755.87,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_2fmol.psm_T",
-      "base": 12555.0,
-      "head": 12555.0,
+      "base": 12555,
+      "head": 12609,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_2fmol.pf_T",
-      "base": 8617.0,
-      "head": 8617.0,
+      "base": 8617,
+      "head": 8847,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_2fmol.pg_T",
-      "base": 1842.0,
-      "head": 1842.0,
+      "base": 1842,
+      "head": 1803,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_2fmol.psm_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_2fmol.pf_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_2fmol.pg_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_2fmol.wall_s",
-      "base": 9.38,
-      "head": 9.38,
+      "base": 9.22,
+      "head": 10.25,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_2fmol.vmhwm_mb",
-      "base": 876.31,
-      "head": 876.31,
+      "base": 880.48,
+      "head": 1059.74,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_2fmol.rel_exchanged",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_50fmol.psm_T",
-      "base": 6888.0,
-      "head": 6888.0,
+      "base": 6888,
+      "head": 6911,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_50fmol.pf_T",
-      "base": 4824.0,
-      "head": 4824.0,
+      "base": 4824,
+      "head": 4933,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_50fmol.pg_T",
-      "base": 1064.0,
-      "head": 1064.0,
+      "base": 1064,
+      "head": 1035,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_50fmol.psm_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_50fmol.pf_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_50fmol.pg_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_50fmol.wall_s",
-      "base": 9.39,
-      "head": 9.39,
+      "base": 9.32,
+      "head": 9.82,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_50fmol.vmhwm_mb",
-      "base": 1178.64,
-      "head": 1178.64,
+      "base": 1190.65,
+      "head": 1325.43,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.yeast_50fmol.rel_exchanged",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_ecoli01.psm_T",
-      "base": 46227.0,
-      "head": 46227.0,
+      "base": 46227,
+      "head": 45607,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_ecoli01.pf_T",
-      "base": 10972.0,
-      "head": 10972.0,
+      "base": 10972,
+      "head": 11161,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_ecoli01.pg_T",
-      "base": 1458.0,
-      "head": 1458.0,
+      "base": 1458,
+      "head": 1447,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_ecoli01.psm_eFDP",
       "base": 0.3843,
-      "head": 0.3843,
+      "head": 0.3502,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_ecoli01.pf_eFDP",
       "base": 0.6541,
-      "head": 0.6541,
+      "head": 0.643,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_ecoli01.pg_eFDP",
       "base": 4.2953,
-      "head": 4.2953,
+      "head": 4.4595,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_ecoli01.wall_s",
-      "base": 25.47,
-      "head": 25.47,
+      "base": 25.49,
+      "head": 26.95,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_ecoli01.vmhwm_mb",
-      "base": 2052.88,
-      "head": 2052.88,
+      "base": 2061.1,
+      "head": 2268.37,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_ecoli01.rel_exchanged",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_human01.psm_T",
-      "base": 170247.0,
-      "head": 170247.0,
+      "base": 170247,
+      "head": 163458,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_human01.pf_T",
-      "base": 49403.0,
-      "head": 49403.0,
+      "base": 49403,
+      "head": 48752,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_human01.pg_T",
-      "base": 5116.0,
-      "head": 5116.0,
+      "base": 5116,
+      "head": 5008,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_human01.psm_eFDP",
       "base": 0.1374,
-      "head": 0.1374,
+      "head": 0.2725,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_human01.pf_eFDP",
       "base": 0.2063,
-      "head": 0.2063,
+      "head": 0.2622,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_human01.pg_eFDP",
       "base": 1.2818,
-      "head": 1.2818,
+      "head": 1.5061,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_human01.wall_s",
-      "base": 83.8,
-      "head": 83.8,
+      "base": 82.13,
+      "head": 92.86,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_human01.vmhwm_mb",
-      "base": 3962.85,
-      "head": 3962.85,
+      "base": 3933.11,
+      "head": 5195.33,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_human01.rel_exchanged",
       "base": 0.004136,
-      "head": 0.004136,
+      "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_hye_b02.psm_T",
-      "base": 169419.0,
-      "head": 169419.0,
+      "base": 169419,
+      "head": 158964,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_hye_b02.pf_T",
-      "base": 57177.0,
-      "head": 57177.0,
+      "base": 57177,
+      "head": 55765,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_hye_b02.pg_T",
-      "base": 7054.0,
-      "head": 7054.0,
+      "base": 7054,
+      "head": 6874,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_hye_b02.psm_eFDP",
       "base": 0.1875,
-      "head": 0.1875,
+      "head": 0.1534,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_hye_b02.pf_eFDP",
       "base": 0.2062,
-      "head": 0.2062,
+      "head": 0.215,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_hye_b02.pg_eFDP",
       "base": 1.0155,
-      "head": 1.0155,
+      "head": 1.2433,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_hye_b02.wall_s",
-      "base": 90.62,
-      "head": 90.62,
+      "base": 88.5,
+      "head": 99.45,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_hye_b02.vmhwm_mb",
-      "base": 3997.81,
-      "head": 3997.81,
+      "base": 4005.11,
+      "head": 5668.59,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.orb_hye_b02.rel_exchanged",
       "base": 0.0,
-      "head": 0.0,
+      "head": 0.003845,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot002.psm_T",
-      "base": 37585.0,
-      "head": 37585.0,
+      "base": 37585,
+      "head": 34646,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot002.pf_T",
-      "base": 24175.0,
-      "head": 24175.0,
+      "base": 24175,
+      "head": 22433,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot002.pg_T",
-      "base": 3113.0,
-      "head": 3113.0,
+      "base": 3113,
+      "head": 2880,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot002.psm_eFDP",
       "base": 0.3294,
-      "head": 0.3294,
+      "head": 0.3343,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot002.pf_eFDP",
       "base": 0.3551,
-      "head": 0.3551,
+      "head": 0.3382,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot002.pg_eFDP",
       "base": 1.7829,
-      "head": 1.7829,
+      "head": 1.5846,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot002.wall_s",
-      "base": 64.89,
-      "head": 64.89,
+      "base": 63.45,
+      "head": 81.21,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot002.vmhwm_mb",
-      "base": 3997.81,
-      "head": 3997.81,
+      "base": 4005.11,
+      "head": 5668.59,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot002.rel_exchanged",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot026.psm_T",
-      "base": 13180.0,
-      "head": 13180.0,
+      "base": 13180,
+      "head": 13331,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot026.pf_T",
-      "base": 7822.0,
-      "head": 7822.0,
+      "base": 7822,
+      "head": 8118,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot026.pg_T",
-      "base": 3697.0,
-      "head": 3697.0,
+      "base": 3697,
+      "head": 3733,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot026.psm_eFDP",
       "base": 0.9214,
-      "head": 0.9214,
+      "head": 0.9556,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot026.pf_eFDP",
       "base": 0.6372,
-      "head": 0.6372,
+      "head": 0.6385,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot026.pg_eFDP",
       "base": 1.6631,
-      "head": 1.6631,
+      "head": 1.3833,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot026.wall_s",
-      "base": 41.84,
-      "head": 41.84,
+      "base": 41.72,
+      "head": 51.07,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot026.vmhwm_mb",
-      "base": 3997.81,
-      "head": 3997.81,
+      "base": 4005.11,
+      "head": 5668.59,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_guot026.rel_exchanged",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_petrik005.psm_T",
-      "base": 17053.0,
-      "head": 17053.0,
+      "base": 17053,
+      "head": 16807,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_petrik005.pf_T",
-      "base": 6985.0,
-      "head": 6985.0,
+      "base": 6985,
+      "head": 7016,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_petrik005.pg_T",
-      "base": 3539.0,
-      "head": 3539.0,
+      "base": 3539,
+      "head": 3507,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_petrik005.psm_eFDP",
       "base": 0.7827,
-      "head": 0.7827,
+      "head": 0.8059,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_petrik005.pf_eFDP",
       "base": 0.6564,
-      "head": 0.6564,
+      "head": 0.6535,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_petrik005.pg_eFDP",
       "base": 1.4586,
-      "head": 1.4586,
+      "head": 1.3594,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_petrik005.wall_s",
-      "base": 63.31,
-      "head": 63.31,
+      "base": 62.39,
+      "head": 85.55,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_petrik005.vmhwm_mb",
-      "base": 3997.81,
-      "head": 3997.81,
+      "base": 4005.11,
+      "head": 5668.59,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_petrik005.rel_exchanged",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_2h_dda.psm_T",
-      "base": 65783.0,
-      "head": 65783.0,
+      "base": 65783,
+      "head": 74412,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_2h_dda.pf_T",
-      "base": 37005.0,
-      "head": 37005.0,
+      "base": 37005,
+      "head": 40019,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_2h_dda.pg_T",
-      "base": 4738.0,
-      "head": 4738.0,
+      "base": 4738,
+      "head": 4649,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_2h_dda.psm_eFDP",
       "base": 0.2702,
-      "head": 0.2702,
+      "head": 0.3729,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_2h_dda.pf_eFDP",
       "base": 0.3238,
-      "head": 0.3238,
+      "head": 0.4339,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_2h_dda.pg_eFDP",
       "base": 2.0059,
-      "head": 2.0059,
+      "head": 2.3384,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_2h_dda.wall_s",
-      "base": 58.24,
-      "head": 58.24,
+      "base": 58.1,
+      "head": 65.98,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_2h_dda.vmhwm_mb",
-      "base": 3438.86,
-      "head": 3438.86,
+      "base": 3492.45,
+      "head": 4572.32,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_2h_dda.rel_exchanged",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_4h_dda.psm_T",
-      "base": 85991.0,
-      "head": 85991.0,
+      "base": 85991,
+      "head": 88335,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_4h_dda.pf_T",
-      "base": 48803.0,
-      "head": 48803.0,
+      "base": 48803,
+      "head": 50330,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_4h_dda.pg_T",
-      "base": 5092.0,
-      "head": 5092.0,
+      "base": 5092,
+      "head": 5052,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_4h_dda.psm_eFDP",
       "base": 0.1929,
-      "head": 0.1929,
+      "head": 0.2081,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_4h_dda.pf_eFDP",
       "base": 0.2251,
-      "head": 0.2251,
+      "head": 0.2659,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_4h_dda.pg_eFDP",
       "base": 1.752,
-      "head": 1.752,
+      "head": 1.7268,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_4h_dda.wall_s",
-      "base": 70.51,
-      "head": 70.51,
+      "base": 70.55,
+      "head": 82.7,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_4h_dda.vmhwm_mb",
-      "base": 4884.41,
-      "head": 4884.41,
+      "base": 4885.07,
+      "head": 6069.63,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.hela_4h_dda.rel_exchanged",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_plasma008.psm_T",
-      "base": 15977.0,
-      "head": 15977.0,
+      "base": 15977,
+      "head": 16119,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_plasma008.pf_T",
-      "base": 4513.0,
-      "head": 4513.0,
+      "base": 4513,
+      "head": 4733,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_plasma008.pg_T",
-      "base": 308.0,
-      "head": 308.0,
+      "base": 308,
+      "head": 295,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_plasma008.psm_eFDP",
       "base": 0.275,
-      "head": 0.275,
+      "head": 0.421,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_plasma008.pf_eFDP",
       "base": 0.1329,
-      "head": 0.1329,
+      "head": 0.2532,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_plasma008.pg_eFDP",
       "base": 0.0,
-      "head": 0.0,
+      "head": 0.6757,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_plasma008.wall_s",
-      "base": 50.29,
-      "head": 50.29,
+      "base": 50.27,
+      "head": 68.29,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_plasma008.vmhwm_mb",
-      "base": 4884.41,
-      "head": 4884.41,
+      "base": 4885.07,
+      "head": 6069.63,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda.ttof_plasma008.rel_exchanged",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.low_input_tims1.p1_T",
-      "base": 8151.0,
-      "head": 8151.0,
+      "base": 8151,
+      "head": 7765,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.low_input_tims1.pg_T",
-      "base": 1795.0,
-      "head": 1795.0,
+      "base": 1795,
+      "head": 1712,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.low_input_tims1.p1_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.low_input_tims1.pg_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.low_input_tims1.wall_s",
-      "base": 1779.46,
-      "head": 1779.46,
+      "base": 679.93,
+      "head": 724.53,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.low_input_tims1.vmhwm_mb",
-      "base": 29826.96,
-      "head": 29826.96,
+      "base": 30527.43,
+      "head": 23341.86,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.low_input_tims2.p1_T",
-      "base": 11079.0,
-      "head": 11079.0,
+      "base": 11079,
+      "head": 10990,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.low_input_tims2.pg_T",
-      "base": 2215.0,
-      "head": 2215.0,
+      "base": 2215,
+      "head": 2177,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.low_input_tims2.p1_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.low_input_tims2.pg_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.low_input_tims2.wall_s",
-      "base": 3968.12,
-      "head": 3968.12,
+      "base": 1577.32,
+      "head": 1754.6,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.low_input_tims2.vmhwm_mb",
-      "base": 34772.26,
-      "head": 34772.26,
+      "base": 41167.69,
+      "head": 32070.66,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.low_input_tims2.p1_global",
-      "base": 10448.0,
-      "head": 10448.0,
+      "base": 10448,
+      "head": 10364,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.low_input_tims2.p1_complete",
-      "base": 7227.0,
-      "head": 7227.0,
+      "base": 7227,
+      "head": 6941,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.low_input_tims2.mean_jaccard",
       "base": 0.6917,
-      "head": 0.6917,
+      "head": 0.6697,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null,
+      "threads": 60
     },
     {
       "name": "dia_own.pb_plasma1.p1_T",
-      "base": 5638.0,
-      "head": 5638.0,
+      "base": 5638,
+      "head": 5924,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_plasma1.pg_T",
-      "base": 386.0,
-      "head": 386.0,
+      "base": 386,
+      "head": 377,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_plasma1.p1_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_plasma1.pg_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_plasma1.wall_s",
-      "base": 559.27,
-      "head": 559.27,
+      "base": 559.35,
+      "head": 595.34,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_plasma1.vmhwm_mb",
-      "base": 12349.81,
-      "head": 12349.81,
+      "base": 12504.04,
+      "head": 8243.74,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_single1.p1_T",
-      "base": 39005.0,
-      "head": 39005.0,
+      "base": 39005,
+      "head": 38421,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_single1.pg_T",
-      "base": 7779.0,
-      "head": 7779.0,
+      "base": 7779,
+      "head": 7725,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_single1.p1_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_single1.pg_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_single1.wall_s",
-      "base": 324.76,
-      "head": 324.76,
+      "base": 320.67,
+      "head": 361.51,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_single1.vmhwm_mb",
-      "base": 6393.27,
-      "head": 6393.27,
+      "base": 6350.98,
+      "head": 6206.42,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_astral1.p1_T",
-      "base": 115730.0,
-      "head": 115730.0,
+      "base": 115730,
+      "head": 115957,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_astral1.pg_T",
-      "base": 10661.0,
-      "head": 10661.0,
+      "base": 10661,
+      "head": 10477,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_astral1.p1_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_astral1.pg_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_astral1.wall_s",
-      "base": 514.55,
-      "head": 514.55,
+      "base": 507.84,
+      "head": 578.22,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_astral1.vmhwm_mb",
-      "base": 16335.63,
-      "head": 16335.63,
+      "base": 16402.45,
+      "head": 12615.61,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_aif1.p1_T",
-      "base": 90321.0,
-      "head": 90321.0,
+      "base": 90321,
+      "head": 90740,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_aif1.pg_T",
-      "base": 8736.0,
-      "head": 8736.0,
+      "base": 8736,
+      "head": 8686,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_aif1.p1_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_aif1.pg_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_aif1.wall_s",
-      "base": 467.35,
-      "head": 467.35,
+      "base": 466.81,
+      "head": 529.14,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_aif1.vmhwm_mb",
-      "base": 16335.63,
-      "head": 16335.63,
+      "base": 16402.45,
+      "head": 12615.61,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_zeno1.p1_T",
-      "base": 82792.0,
-      "head": 82792.0,
+      "base": 82792,
+      "head": 81287,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_zeno1.pg_T",
-      "base": 8398.0,
-      "head": 8398.0,
+      "base": 8398,
+      "head": 8340,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_zeno1.p1_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_zeno1.pg_eFDP",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_zeno1.wall_s",
-      "base": 630.56,
-      "head": 630.56,
+      "base": 626.05,
+      "head": 788.1,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.pb_zeno1.vmhwm_mb",
-      "base": 13847.08,
-      "head": 13847.08,
+      "base": 14073.56,
+      "head": 11590.57,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.hela_own.p1_T",
-      "base": 102996.0,
-      "head": 102996.0,
+      "base": 102996,
+      "head": 112050,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.hela_own.pg_T",
-      "base": 6567.0,
-      "head": 6567.0,
+      "base": 6567,
+      "head": 6539,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.hela_own.p1_eFDP",
       "base": 0.0311,
-      "head": 0.0311,
+      "head": 0.0393,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.hela_own.pg_eFDP",
       "base": 2.0199,
-      "head": 2.0199,
+      "head": 2.2978,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.hela_own.wall_s",
-      "base": 791.17,
-      "head": 791.17,
+      "base": 820.67,
+      "head": 949.66,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.hela_own.vmhwm_mb",
-      "base": 13006.02,
-      "head": 13006.02,
+      "base": 13040.06,
+      "head": 12988.12,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.mouse_own.p1_T",
-      "base": 111779.0,
-      "head": 111779.0,
+      "base": 111779,
+      "head": 118596,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.mouse_own.pg_T",
-      "base": 7066.0,
-      "head": 7066.0,
+      "base": 7066,
+      "head": 7043,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.mouse_own.p1_eFDP",
       "base": 0.0233,
-      "head": 0.0233,
+      "head": 0.0169,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.mouse_own.pg_eFDP",
       "base": 1.489,
-      "head": 1.489,
+      "head": 1.4938,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.mouse_own.wall_s",
-      "base": 908.81,
-      "head": 908.81,
+      "base": 887.93,
+      "head": 1098.05,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.mouse_own.vmhwm_mb",
-      "base": 11401.9,
-      "head": 11401.9,
+      "base": 11516.64,
+      "head": 12707.99,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.swath_own.p1_T",
-      "base": 27522.0,
-      "head": 27522.0,
+      "base": 27522,
+      "head": 26278,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.swath_own.pg_T",
-      "base": 2649.0,
-      "head": 2649.0,
+      "base": 2649,
+      "head": 2567,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.swath_own.p1_eFDP",
       "base": 0.0073,
-      "head": 0.0073,
+      "head": 0.038,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.swath_own.pg_eFDP",
       "base": 0.7522,
-      "head": 0.7522,
+      "head": 0.9306,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.swath_own.wall_s",
-      "base": 1285.93,
-      "head": 1285.93,
+      "base": 1278.57,
+      "head": 1826.95,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.swath_own.vmhwm_mb",
-      "base": 13418.75,
-      "head": 13418.75,
+      "base": 13789.02,
+      "head": 23177.64,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.ecoli_own.p1_T",
-      "base": 13176.0,
-      "head": 13176.0,
+      "base": 13176,
+      "head": 13475,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.ecoli_own.pg_T",
-      "base": 1566.0,
-      "head": 1566.0,
+      "base": 1566,
+      "head": 1558,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.ecoli_own.p1_eFDP",
       "base": 0.4241,
-      "head": 0.4241,
+      "head": 0.4738,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.ecoli_own.pg_eFDP",
       "base": 4.3723,
-      "head": 4.3723,
+      "head": 3.9018,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.ecoli_own.wall_s",
-      "base": 130.29,
-      "head": 130.29,
+      "base": 131.24,
+      "head": 142.01,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.ecoli_own.vmhwm_mb",
-      "base": 13418.75,
-      "head": 13418.75,
+      "base": 13789.02,
+      "head": 23177.64,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.aif_6run.p1_T",
-      "base": 112372.0,
-      "head": 112372.0,
+      "base": 112372,
+      "head": 113077,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.aif_6run.p1_global",
-      "base": 99325.0,
-      "head": 99325.0,
+      "base": 99325,
+      "head": 100015,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.aif_6run.p1_complete",
-      "base": 75097.0,
-      "head": 75097.0,
+      "base": 75097,
+      "head": 75531,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.aif_6run.pg_T",
-      "base": 9657.0,
-      "head": 9657.0,
+      "base": 9657,
+      "head": 9533,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.aif_6run.mean_jaccard",
       "base": 0.8754,
-      "head": 0.8754,
+      "head": 0.8751,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.aif_6run.human_bias",
       "base": 0.0017,
-      "head": 0.0017,
+      "head": 0.0014,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.aif_6run.human_iqr",
       "base": 0.1199,
-      "head": 0.1199,
+      "head": 0.1217,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.aif_6run.yeast_bias",
       "base": 0.064,
-      "head": 0.064,
+      "head": 0.0567,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.aif_6run.yeast_iqr",
       "base": 0.2002,
-      "head": 0.2002,
+      "head": 0.2025,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.aif_6run.ecoli_bias",
       "base": 0.182,
-      "head": 0.182,
+      "head": 0.2217,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.aif_6run.ecoli_iqr",
       "base": 0.5741,
-      "head": 0.5741,
+      "head": 0.6158,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.aif_6run.wall_s",
-      "base": 2099.75,
-      "head": 2099.75,
+      "base": 2109.75,
+      "head": 2537.83,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.aif_6run.vmhwm_mb",
-      "base": 11848.08,
-      "head": 11848.08,
+      "base": 12541.1,
+      "head": 11056.34,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.astral_6run.p1_T",
-      "base": 146910.0,
-      "head": 146910.0,
+      "base": 146910,
+      "head": 148197,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.astral_6run.p1_global",
-      "base": 137147.0,
-      "head": 137147.0,
+      "base": 137147,
+      "head": 137456,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.astral_6run.p1_complete",
-      "base": 105885.0,
-      "head": 105885.0,
+      "base": 105885,
+      "head": 104874,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.astral_6run.pg_T",
-      "base": 11870.0,
-      "head": 11870.0,
+      "base": 11870,
+      "head": 11749,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.astral_6run.mean_jaccard",
       "base": 0.8968,
-      "head": 0.8968,
+      "head": 0.8919,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.astral_6run.human_bias",
       "base": 0.0018,
-      "head": 0.0018,
+      "head": 0.0013,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.astral_6run.human_iqr",
       "base": 0.1353,
-      "head": 0.1353,
+      "head": 0.1366,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.astral_6run.yeast_bias",
       "base": 0.1819,
-      "head": 0.1819,
+      "head": 0.1826,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.astral_6run.yeast_iqr",
       "base": 0.3127,
-      "head": 0.3127,
+      "head": 0.298,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.astral_6run.ecoli_bias",
       "base": 0.509,
-      "head": 0.509,
+      "head": 0.4513,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.astral_6run.ecoli_iqr",
       "base": 0.6701,
-      "head": 0.6701,
+      "head": 0.6256,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.astral_6run.wall_s",
-      "base": 2497.98,
-      "head": 2497.98,
+      "base": 2589.58,
+      "head": 3110.48,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_own.astral_6run.vmhwm_mb",
-      "base": 18864.29,
-      "head": 18864.29,
+      "base": 18973.16,
+      "head": 14737.86,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.hela_lib.p1_T",
-      "base": 74306.0,
-      "head": 74306.0,
+      "base": 74306,
+      "head": 74237,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.hela_lib.pg_T",
-      "base": 6607.0,
-      "head": 6607.0,
+      "base": 6607,
+      "head": 6589,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.hela_lib.p1_eFDP",
       "base": 0.1882,
-      "head": 0.1882,
+      "head": 0.1803,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.hela_lib.p5_eFDP",
       "base": 0.4172,
-      "head": 0.4172,
+      "head": 0.3956,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.hela_lib.pg_eFDP",
       "base": 2.6288,
-      "head": 2.6288,
+      "head": 2.3102,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.hela_lib.wall_s",
-      "base": 153.58,
-      "head": 153.58,
+      "base": 152.73,
+      "head": 178.58,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.hela_lib.vmhwm_mb",
-      "base": 8309.72,
-      "head": 8309.72,
+      "base": 8017.43,
+      "head": 6867.03,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.mouse_lib.p1_T",
-      "base": 78914.0,
-      "head": 78914.0,
+      "base": 78914,
+      "head": 79211,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.mouse_lib.pg_T",
-      "base": 7105.0,
-      "head": 7105.0,
+      "base": 7105,
+      "head": 7117,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.mouse_lib.p1_eFDP",
       "base": 0.1545,
-      "head": 0.1545,
+      "head": 0.1489,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.mouse_lib.p5_eFDP",
       "base": 0.4308,
-      "head": 0.4308,
+      "head": 0.3863,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.mouse_lib.pg_eFDP",
       "base": 2.4468,
-      "head": 2.4468,
+      "head": 2.3056,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.mouse_lib.wall_s",
-      "base": 167.91,
-      "head": 167.91,
+      "base": 166.08,
+      "head": 199.96,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.mouse_lib.vmhwm_mb",
-      "base": 8309.72,
-      "head": 8309.72,
+      "base": 8017.43,
+      "head": 6975.6,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.swath_lib.p1_T",
-      "base": 21970.0,
-      "head": 21970.0,
+      "base": 21970,
+      "head": 21997,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.swath_lib.pg_T",
-      "base": 2621.0,
-      "head": 2621.0,
+      "base": 2621,
+      "head": 2636,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.swath_lib.p1_eFDP",
       "base": 0.191,
-      "head": 0.191,
+      "head": 0.1908,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.swath_lib.p5_eFDP",
       "base": 1.7741,
-      "head": 1.7741,
+      "head": 1.8884,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.swath_lib.pg_eFDP",
       "base": 1.2135,
-      "head": 1.2135,
+      "head": 1.4313,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.swath_lib.wall_s",
-      "base": 220.64,
-      "head": 220.64,
+      "base": 217.72,
+      "head": 260.48,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.swath_lib.vmhwm_mb",
-      "base": 5987.23,
-      "head": 5987.23,
+      "base": 6143.84,
+      "head": 5660.55,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.ecoli_lib.p1_T",
-      "base": 11079.0,
-      "head": 11079.0,
+      "base": 11079,
+      "head": 11103,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.ecoli_lib.pg_T",
-      "base": 1572.0,
-      "head": 1572.0,
+      "base": 1572,
+      "head": 1568,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.ecoli_lib.p1_eFDP",
       "base": 0.4614,
-      "head": 0.4614,
+      "head": 0.4882,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.ecoli_lib.p5_eFDP",
       "base": 0.7868,
-      "head": 0.7868,
+      "head": 1.0273,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.ecoli_lib.pg_eFDP",
       "base": 4.1121,
-      "head": 4.1121,
+      "head": 3.8774,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.ecoli_lib.wall_s",
-      "base": 32.01,
-      "head": 32.01,
+      "base": 32.08,
+      "head": 38.69,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.ecoli_lib.vmhwm_mb",
-      "base": 8309.72,
-      "head": 8309.72,
+      "base": 8017.43,
+      "head": 6975.6,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.p1_T",
-      "base": 65392.0,
-      "head": 65392.0,
+      "base": 65392,
+      "head": 65628,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.p1_global",
-      "base": 61133.0,
-      "head": 61133.0,
+      "base": 61133,
+      "head": 61352,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.p1_complete",
-      "base": 49858.0,
-      "head": 49858.0,
+      "base": 49858,
+      "head": 50073,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.pg_T",
-      "base": 8103.0,
-      "head": 8103.0,
+      "base": 8103,
+      "head": 8156,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.p1_eFDP",
       "base": 0.2535,
-      "head": 0.2535,
+      "head": 0.2769,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.pf_eFDP",
       "base": 0.2958,
-      "head": 0.2958,
+      "head": 0.3176,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.pg_eFDP",
       "base": 1.713,
-      "head": 1.713,
+      "head": 1.9186,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.mean_jaccard",
       "base": 0.8882,
-      "head": 0.8882,
+      "head": 0.8885,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.quant_human_bias",
       "base": 0.0183,
-      "head": 0.0183,
+      "head": 0.0163,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.quant_human_iqr",
       "base": 0.1976,
-      "head": 0.1976,
+      "head": 0.1973,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.quant_yeast_bias",
       "base": 0.2585,
-      "head": 0.2585,
+      "head": 0.3031,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.quant_yeast_iqr",
       "base": 0.9743,
-      "head": 0.9743,
+      "head": 0.9618,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.quant_ecoli_bias",
       "base": 0.4818,
-      "head": 0.4818,
+      "head": 0.5014,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.quant_ecoli_iqr",
       "base": 1.3093,
-      "head": 1.3093,
+      "head": 1.3507,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.wall_s",
-      "base": 538.05,
-      "head": 538.05,
+      "base": 536.64,
+      "head": 652.86,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.exploris4.vmhwm_mb",
-      "base": 6279.8,
-      "head": 6279.8,
+      "base": 6246.03,
+      "head": 5774.66,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.tims_pasef.p1_T",
-      "base": 73185.0,
-      "head": 73185.0,
+      "base": 73185,
+      "head": 73291,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.tims_pasef.p1_global",
-      "base": 65154.0,
-      "head": 65154.0,
+      "base": 65154,
+      "head": 65241,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.tims_pasef.p1_complete",
-      "base": 59725.0,
-      "head": 59725.0,
+      "base": 59725,
+      "head": 59663,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.tims_pasef.pg_T",
-      "base": 6961.0,
-      "head": 6961.0,
+      "base": 6961,
+      "head": 6991,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.tims_pasef.mean_jaccard",
       "base": 0.9548,
-      "head": 0.9548,
+      "head": 0.9536,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.tims_pasef.wall_s",
-      "base": 489.53,
-      "head": 489.53,
+      "base": 489.11,
+      "head": 640.17,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dia_lib.tims_pasef.vmhwm_mb",
-      "base": 7637.58,
-      "head": 7637.58,
+      "base": 7686.8,
+      "head": 6526.58,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.qe_6run.prec_total",
-      "base": 108559.0,
-      "head": 108559.0,
+      "base": 108559,
+      "head": 108308,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.qe_6run.prec_complete",
-      "base": 56290.0,
-      "head": 56290.0,
+      "base": 56290,
+      "head": 58682,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.qe_6run.prec_ms2_complete",
-      "base": 40797.0,
-      "head": 40797.0,
+      "base": 40797,
+      "head": 39109,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.qe_6run.pg_T",
-      "base": 8864.0,
-      "head": 8864.0,
+      "base": 8864,
+      "head": 8685,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.qe_6run.n_prot_complete",
-      "base": 6216.0,
-      "head": 6216.0,
+      "base": 6216,
+      "head": 6021,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.qe_6run.prec_jaccard",
       "base": 0.7498,
-      "head": 0.7498,
+      "head": 0.765,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.qe_6run.human_bias",
       "base": 0.0155,
-      "head": 0.0155,
+      "head": 0.0132,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.qe_6run.human_iqr",
       "base": 0.1636,
-      "head": 0.1636,
+      "head": 0.1608,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.qe_6run.yeast_bias",
       "base": 0.1146,
-      "head": 0.1146,
+      "head": 0.1071,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.qe_6run.yeast_iqr",
       "base": 0.3731,
-      "head": 0.3731,
+      "head": 0.3551,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.qe_6run.ecoli_bias",
       "base": 0.5221,
-      "head": 0.5221,
+      "head": 0.4612,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.qe_6run.ecoli_iqr",
       "base": 1.141,
-      "head": 1.141,
+      "head": 0.9407,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.qe_6run.wall_s",
-      "base": 508.33,
-      "head": 508.33,
+      "base": 504.16,
+      "head": 538.16,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.qe_6run.vmhwm_mb",
-      "base": 6240.92,
-      "head": 6240.92,
+      "base": 6296.66,
+      "head": 6918.98,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.astral_6run.prec_total",
-      "base": 81434.0,
-      "head": 81434.0,
+      "base": 81434,
+      "head": 82826,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.astral_6run.prec_complete",
-      "base": 46689.0,
-      "head": 46689.0,
+      "base": 46689,
+      "head": 48532,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.astral_6run.prec_ms2_complete",
-      "base": 33567.0,
-      "head": 33567.0,
+      "base": 33567,
+      "head": 32385,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.astral_6run.pg_T",
-      "base": 6841.0,
-      "head": 6841.0,
+      "base": 6841,
+      "head": 6881,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.astral_6run.n_prot_complete",
-      "base": 4801.0,
-      "head": 4801.0,
+      "base": 4801,
+      "head": 4664,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.astral_6run.prec_jaccard",
       "base": 0.7836,
-      "head": 0.7836,
+      "head": 0.7913,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.astral_6run.human_bias",
       "base": 0.003,
-      "head": 0.003,
+      "head": 0.0016,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.astral_6run.human_iqr",
       "base": 0.1646,
-      "head": 0.1646,
+      "head": 0.1636,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.astral_6run.yeast_bias",
       "base": 0.0543,
-      "head": 0.0543,
+      "head": 0.0464,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.astral_6run.yeast_iqr",
       "base": 0.2758,
-      "head": 0.2758,
+      "head": 0.2669,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.astral_6run.ecoli_bias",
       "base": 0.2493,
-      "head": 0.2493,
+      "head": 0.2028,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.astral_6run.ecoli_iqr",
       "base": 1.0811,
-      "head": 1.0811,
+      "head": 0.7543,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.astral_6run.wall_s",
-      "base": 605.03,
-      "head": 605.03,
+      "base": 601.65,
+      "head": 730.91,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "dda_multi.astral_6run.vmhwm_mb",
-      "base": 8626.72,
-      "head": 8626.72,
+      "base": 8675.34,
+      "head": 10103.51,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "null_mbr.p1_T",
-      "base": 92729.0,
-      "head": 92729.0,
+      "base": 92729,
+      "head": 92744,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "null_mbr.pg_T",
-      "base": 9121.0,
-      "head": 9121.0,
+      "base": 9121,
+      "head": 9138,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "null_mbr.p1_eFDP",
       "base": 0.2327,
-      "head": 0.2327,
+      "head": 0.2262,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "null_mbr.pg_eFDP",
       "base": 2.2762,
-      "head": 2.2762,
+      "head": 2.507,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "null_mbr.mbr_yeast_pct",
       "base": 0.9752,
-      "head": 0.9752,
+      "head": 1.037,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "null_mbr.mbr_ecoli_pct",
       "base": 0.6952,
-      "head": 0.6952,
+      "head": 0.5807,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "null_mbr.mbr_entrap_pct",
       "base": 44.186,
-      "head": 44.186,
+      "head": 40.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "null_mbr.mbr_entrap_hela",
-      "base": 19.0,
-      "head": 19.0,
+      "base": 19,
+      "head": 16,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "null_mbr.wall_s",
-      "base": 465.52,
-      "head": 465.52,
+      "base": 478.46,
+      "head": 576.58,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "null_mbr.vmhwm_mb",
-      "base": 7460.8,
-      "head": 7460.8,
+      "base": 7248.77,
+      "head": 6526.58,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool1_hcdot.psm_1pct",
-      "base": 354.0,
-      "head": 354.0,
+      "base": 354,
+      "head": 354,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool1_hcdot.sites_flr1",
-      "base": 232.0,
-      "head": 232.0,
+      "base": 232,
+      "head": 221,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool1_hcdot.sites_flr5",
-      "base": 274.0,
-      "head": 274.0,
+      "base": 274,
+      "head": 254,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool1_hcdot.wall_s",
-      "base": 0.49,
+      "base": 0.48,
       "head": 0.49,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool1_hcdot.vmhwm_mb",
-      "base": 250.8,
-      "head": 250.8,
+      "base": 251.91,
+      "head": 278.98,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool2_hcdot.psm_1pct",
-      "base": 428.0,
-      "head": 428.0,
+      "base": 428,
+      "head": 398,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool2_hcdot.sites_flr1",
-      "base": 241.0,
-      "head": 241.0,
+      "base": 241,
+      "head": 211,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool2_hcdot.sites_flr5",
-      "base": 289.0,
-      "head": 289.0,
+      "base": 289,
+      "head": 277,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool2_hcdot.wall_s",
-      "base": 0.57,
-      "head": 0.57,
+      "base": 0.59,
+      "head": 0.56,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool2_hcdot.vmhwm_mb",
-      "base": 286.68,
-      "head": 286.68,
+      "base": 281.64,
+      "head": 303.68,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool3_hcdot.psm_1pct",
-      "base": 353.0,
-      "head": 353.0,
+      "base": 353,
+      "head": 354,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool3_hcdot.sites_flr1",
-      "base": 183.0,
-      "head": 183.0,
+      "base": 183,
+      "head": 173,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool3_hcdot.sites_flr5",
-      "base": 224.0,
-      "head": 224.0,
+      "base": 224,
+      "head": 210,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool3_hcdot.wall_s",
-      "base": 0.51,
-      "head": 0.51,
+      "base": 0.52,
+      "head": 0.47,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.pool3_hcdot.vmhwm_mb",
-      "base": 300.34,
-      "head": 300.34,
+      "base": 297.34,
+      "head": 319.14,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.unmod_yeast.phospho_sites_1pct",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.unmod_yeast.wall_s",
-      "base": 12.35,
-      "head": 12.35,
+      "base": 12.34,
+      "head": 16.06,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_mod.p1_T",
-      "base": 4316.0,
-      "head": 4316.0,
+      "base": 4316,
+      "head": 4273,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_mod.pg_T",
-      "base": 1130.0,
-      "head": 1130.0,
+      "base": 1130,
+      "head": 1104,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_mod.p1_eFDP",
       "base": 0.8871,
-      "head": 0.8871,
+      "head": 0.8961,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_mod.pf_eFDP",
       "base": 1.4268,
-      "head": 1.4268,
+      "head": 1.4456,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_mod.sites_flr1",
-      "base": 1411.0,
-      "head": 1411.0,
+      "base": 1411,
+      "head": 1345,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_mod.sites_flr1_eFDP",
       "base": 0.543,
-      "head": 0.543,
+      "head": 1.1383,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_mod.sites_flr5",
-      "base": 1911.0,
-      "head": 1911.0,
+      "base": 1911,
+      "head": 1856,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_mod.sites_flr5_eFDP",
       "base": 2.0007,
-      "head": 2.0007,
+      "head": 2.0598,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_mod.wall_s",
-      "base": 27.12,
-      "head": 27.12,
+      "base": 26.89,
+      "head": 30.78,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_mod.vmhwm_mb",
-      "base": 2304.52,
-      "head": 2304.52,
+      "base": 2308.92,
+      "head": 1978.59,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_plain.p1_T",
-      "base": 676.0,
-      "head": 676.0,
+      "base": 676,
+      "head": 674,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_plain.pg_T",
-      "base": 220.0,
-      "head": 220.0,
+      "base": 220,
+      "head": 227,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_plain.p1_eFDP",
       "base": 0.2954,
-      "head": 0.2954,
+      "head": 0.0,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_plain.wall_s",
-      "base": 121.14,
-      "head": 121.14,
+      "base": 117.84,
+      "head": 143.63,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "ptm.diaphos_plain.vmhwm_mb",
-      "base": 8043.42,
-      "head": 8043.42,
+      "base": 8057.39,
+      "head": 7503.64,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "quant_stress.asym_25pct_max_err",
       "base": 0.0197,
       "head": 0.0197,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "quant_stress.asym_35pct_max_err",
       "base": 0.01544,
       "head": 0.01544,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "quant_stress.asym_45pct_max_err",
       "base": 0.01491,
       "head": 0.01491,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "quant_stress.tight_spike_in_30pct_abs_bias",
       "base": 0.0659,
       "head": 0.0659,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "quant_stress.frustrated_cycle_max_err",
       "base": 0.03963,
       "head": 0.03963,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "quant_stress.n1_contaminant_max_err",
       "base": 0.01612,
       "head": 0.01612,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "null.c1_depth_ramp.psm",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "depth"
     },
     {
       "name": "null.c1_depth_ramp.pg",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "depth"
     },
     {
       "name": "null.c2_dia_lib_shuffle.diff",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "shuffle"
     },
     {
       "name": "null.c2_thread_1t_vs_8t.diff",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "shuffle"
     },
     {
       "name": "null.c3_swath_5seed.sd_p1_T",
       "base": 131.19,
-      "head": 131.19,
+      "head": 169.36,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "seed",
       "seeds": 5
     },
     {
       "name": "null.c3_swath_5seed.flip_prec_pct",
       "base": 19.536,
-      "head": 19.536,
+      "head": 19.628,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "seed",
       "seeds": 5
     },
     {
       "name": "null.c3_swath_5seed.flip_pg_pct",
       "base": 13.676,
-      "head": 13.676,
+      "head": 13.317,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "seed",
       "seeds": 5
     },
     {
       "name": "null.c3_ecoli_5seed.sd_p1_T",
       "base": 60.64,
-      "head": 60.64,
+      "head": 62.72,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "seed",
       "seeds": 5
     },
     {
       "name": "null.c3_ecoli_5seed.flip_prec_pct",
       "base": 9.7,
-      "head": 9.7,
+      "head": 9.458,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "seed",
       "seeds": 5
     },
     {
       "name": "null.c3_ecoli_5seed.flip_pg_pct",
       "base": 7.036,
-      "head": 7.036,
+      "head": 7.045,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "seed",
       "seeds": 5
     },
     {
       "name": "null.c3_yeast_dda_5seed.sd_psm",
       "base": 32.61,
-      "head": 32.61,
+      "head": 40.26,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "seed",
       "seeds": 5
     },
     {
       "name": "null.c3_yeast_dda_5seed.flip_psm_pct",
       "base": 14.762,
-      "head": 14.762,
+      "head": 14.647,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "seed",
       "seeds": 5
     },
     {
       "name": "null.c3_yeast_dda_5seed.flip_pg_pct",
       "base": 11.237,
-      "head": 11.237,
+      "head": 11.278,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "seed",
       "seeds": 5
     },
     {
       "name": "null.c4_dda_ecoli_vs_pyro_p1",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "role_swap"
     },
     {
       "name": "null.c4_dda_ecoli_vs_pyro_pg",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "role_swap"
     },
     {
       "name": "null.c4_dda_yeast_vs_pyro_p1",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "role_swap"
     },
     {
       "name": "null.c4_dda_yeast_vs_pyro_pg",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "role_swap"
     },
     {
       "name": "null.c4_dia_ecoli_vs_pyro_p1",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "role_swap"
     },
     {
       "name": "null.c4_dia_ecoli_vs_pyro_pg",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "role_swap"
     },
     {
       "name": "null.c4_dia_hela_vs_pyro_p1",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "role_swap"
     },
     {
       "name": "null.c4_dia_hela_vs_pyro_pg",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "role_swap"
     },
     {
       "name": "null.c4_astral_shift10_p1",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "role_swap"
     },
     {
       "name": "null.c4_astral_shift10_pg",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "role_swap"
     },
     {
       "name": "null.c4_tims4_wrong_sp_p1",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "role_swap"
     },
     {
       "name": "null.c4_tims4_wrong_sp_pg",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "role_swap"
     },
     {
       "name": "null.c5_noise_250.psm",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "structureless",
       "n": 250,
       "size": 250,
@@ -2741,10 +2759,10 @@
     },
     {
       "name": "null.c5_noise_250.pg",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "structureless",
       "n": 250,
       "size": 250,
@@ -2756,10 +2774,10 @@
     },
     {
       "name": "null.c5_noise_1000.psm",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "structureless",
       "n": 1000,
       "size": 1000,
@@ -2771,10 +2789,10 @@
     },
     {
       "name": "null.c5_noise_1000.pg",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "structureless",
       "n": 1000,
       "size": 1000,
@@ -2786,10 +2804,10 @@
     },
     {
       "name": "null.c5_noise_4000.psm",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "structureless",
       "n": 4000,
       "size": 4000,
@@ -2801,10 +2819,10 @@
     },
     {
       "name": "null.c5_noise_4000.pg",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "structureless",
       "n": 4000,
       "size": 4000,
@@ -2816,10 +2834,10 @@
     },
     {
       "name": "null.c5_lowblank_500.psm",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "structureless",
       "n": 500,
       "size": 500,
@@ -2831,10 +2849,10 @@
     },
     {
       "name": "null.c5_lowblank_500.pg",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "structureless",
       "n": 500,
       "size": 500,
@@ -2846,10 +2864,10 @@
     },
     {
       "name": "null.c5_lowblank_1000.psm",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "structureless",
       "n": 1000,
       "size": 1000,
@@ -2861,10 +2879,10 @@
     },
     {
       "name": "null.c5_lowblank_1000.pg",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "structureless",
       "n": 1000,
       "size": 1000,
@@ -2876,10 +2894,10 @@
     },
     {
       "name": "null.c5_lowblank_2000.psm",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "structureless",
       "n": 2000,
       "size": 2000,
@@ -2891,10 +2909,10 @@
     },
     {
       "name": "null.c5_lowblank_2000.pg",
-      "base": 0.0,
-      "head": 0.0,
+      "base": 0,
+      "head": 0,
       "higher_is_better": false,
-      "spread": 0.0,
+      "spread": null,
       "null_class": "structureless",
       "n": 2000,
       "size": 2000,
@@ -2906,192 +2924,210 @@
     },
     {
       "name": "streaming.hela_12run.rss_n2_mb",
-      "base": 5886.85,
-      "head": 5886.85,
+      "base": 6159.85,
+      "head": 5189.83,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "streaming.hela_12run.rss_n6_mb",
-      "base": 6271.4,
-      "head": 6271.4,
+      "base": 6308.32,
+      "head": 5394.75,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "streaming.hela_12run.rss_n12_mb",
-      "base": 6339.64,
-      "head": 6339.64,
+      "base": 6359.72,
+      "head": 5461.03,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "streaming.hela_12run.mb_per_run",
-      "base": 45.28,
-      "head": 45.28,
+      "base": 19.99,
+      "head": 27.12,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "streaming.hela_12run.wall_n2_s",
-      "base": 333.83,
-      "head": 333.83,
+      "base": 338.69,
+      "head": 394.98,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "streaming.hela_12run.wall_n6_s",
-      "base": 928.18,
-      "head": 928.18,
+      "base": 943.22,
+      "head": 1127.27,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "streaming.hela_12run.wall_n12_s",
-      "base": 1837.7,
-      "head": 1837.7,
+      "base": 1857.08,
+      "head": 2223.98,
       "higher_is_better": false,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "streaming.hela_12run.p1_T_n12",
-      "base": 74259.0,
-      "head": 74259.0,
+      "base": 74259,
+      "head": 74256,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "streaming.hela_12run.pg_T_n12",
-      "base": 6614.0,
-      "head": 6614.0,
+      "base": 6614,
+      "head": 6588,
       "higher_is_better": true,
-      "spread": 0.0
+      "spread": null
     },
     {
       "name": "pbx.pxd020586.bit_exact_vs_ref",
       "base": 1,
       "head": 1,
       "higher_is_better": true,
-      "unit": "bool"
+      "unit": "bool",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd020586.n_proteins",
       "base": 3659,
       "head": 3659,
       "higher_is_better": true,
-      "unit": "count"
+      "unit": "count",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd020586.n_samples",
       "base": 3309,
       "head": 3309,
       "higher_is_better": true,
-      "unit": "count"
+      "unit": "count",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd020586.nnz",
       "base": 3350641,
       "head": 3350641,
       "higher_is_better": true,
-      "unit": "count"
+      "unit": "count",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd020586.n_missing_nan",
       "base": 8756990,
       "head": 8756990,
       "higher_is_better": true,
-      "unit": "count"
+      "unit": "count",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd020586.read_s",
-      "base": 0.1796,
-      "head": 0.1834,
+      "base": 0.1888,
+      "head": 0.1824,
       "higher_is_better": false,
-      "unit": "s"
+      "unit": "s",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd020586.norm_s",
-      "base": 0.4446,
-      "head": 0.437,
+      "base": 0.4706,
+      "head": 0.4753,
       "higher_is_better": false,
-      "unit": "s"
+      "unit": "s",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd020586.da_s",
-      "base": 0.3681,
-      "head": 0.3677,
+      "base": 0.369,
+      "head": 0.376,
       "higher_is_better": false,
-      "unit": "s"
+      "unit": "s",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd086832.bit_exact_vs_ref",
       "base": 1,
       "head": 1,
       "higher_is_better": true,
-      "unit": "bool"
+      "unit": "bool",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd086832.n_proteins",
       "base": 1632,
       "head": 1632,
       "higher_is_better": true,
-      "unit": "count"
+      "unit": "count",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd086832.n_samples",
       "base": 480,
       "head": 480,
       "higher_is_better": true,
-      "unit": "count"
+      "unit": "count",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd086832.nnz",
       "base": 254087,
       "head": 254087,
       "higher_is_better": true,
-      "unit": "count"
+      "unit": "count",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd086832.n_missing_nan",
       "base": 529273,
       "head": 529273,
       "higher_is_better": true,
-      "unit": "count"
+      "unit": "count",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd086832.read_s",
-      "base": 0.0144,
-      "head": 0.0159,
+      "base": 0.0148,
+      "head": 0.0155,
       "higher_is_better": false,
-      "unit": "s"
+      "unit": "s",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd086832.norm_s",
-      "base": 0.0174,
-      "head": 0.0196,
+      "base": 0.0214,
+      "head": 0.0253,
       "higher_is_better": false,
-      "unit": "s"
+      "unit": "s",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.pxd086832.da_s",
-      "base": 0.0071,
-      "head": 0.007,
+      "base": 0.0066,
+      "head": 0.0071,
       "higher_is_better": false,
-      "unit": "s"
+      "unit": "s",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.canaries.wall_s",
       "base": 24.368,
       "head": 24.368,
       "higher_is_better": false,
-      "unit": "s"
+      "unit": "s",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.canaries.vmhwm_mb",
       "base": 918.1,
       "head": 918.1,
       "higher_is_better": false,
-      "unit": "MiB"
+      "unit": "MiB",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.depth_4x10x_fdr01",
@@ -3099,7 +3135,8 @@
       "head": 0,
       "higher_is_better": false,
       "unit": "count",
-      "null_class": "depth"
+      "null_class": "depth",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.depth_4x10x_fdr05",
@@ -3107,7 +3144,8 @@
       "head": 0,
       "higher_is_better": false,
       "unit": "count",
-      "null_class": "depth"
+      "null_class": "depth",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.perm_max_abs_diff",
@@ -3115,7 +3153,8 @@
       "head": 1.0658141036401503e-14,
       "higher_is_better": false,
       "unit": "abs",
-      "null_class": "shuffle"
+      "null_class": "shuffle",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.seed5_flips",
@@ -3124,7 +3163,8 @@
       "higher_is_better": false,
       "unit": "count",
       "null_class": "seed",
-      "seeds": 5
+      "seeds": 5,
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.role_swap_max_abs_diff",
@@ -3132,7 +3172,8 @@
       "head": 0.0,
       "higher_is_better": false,
       "unit": "abs",
-      "null_class": "role_swap"
+      "null_class": "role_swap",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.noise_n200_fdr01",
@@ -3141,7 +3182,8 @@
       "higher_is_better": false,
       "unit": "count",
       "null_class": "structureless",
-      "n": 200
+      "n": 200,
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.noise_n200_fdr05",
@@ -3150,7 +3192,8 @@
       "higher_is_better": false,
       "unit": "count",
       "null_class": "structureless",
-      "n": 200
+      "n": 200,
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.noise_n1000_fdr01",
@@ -3159,7 +3202,8 @@
       "higher_is_better": false,
       "unit": "count",
       "null_class": "structureless",
-      "n": 1000
+      "n": 1000,
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.noise_n1000_fdr05",
@@ -3168,7 +3212,8 @@
       "higher_is_better": false,
       "unit": "count",
       "null_class": "structureless",
-      "n": 1000
+      "n": 1000,
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.noise_n5000_fdr01",
@@ -3177,7 +3222,8 @@
       "higher_is_better": false,
       "unit": "count",
       "null_class": "structureless",
-      "n": 5000
+      "n": 5000,
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.noise_n5000_fdr05",
@@ -3186,7 +3232,8 @@
       "higher_is_better": false,
       "unit": "count",
       "null_class": "structureless",
-      "n": 5000
+      "n": 5000,
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.noise_n500_s96_fdr01",
@@ -3196,7 +3243,8 @@
       "unit": "count",
       "null_class": "structureless",
       "n": 500,
-      "n_samples": 96
+      "n_samples": 96,
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.noise_n500_s96_fdr05",
@@ -3206,7 +3254,8 @@
       "unit": "count",
       "null_class": "structureless",
       "n": 500,
-      "n_samples": 96
+      "n_samples": 96,
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.hetero_4v40_fdr01",
@@ -3215,7 +3264,8 @@
       "higher_is_better": false,
       "unit": "count",
       "null_class": "structureless",
-      "n": 1000
+      "n": 1000,
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.hetero_4v40_fdr05",
@@ -3224,33 +3274,34 @@
       "higher_is_better": false,
       "unit": "count",
       "null_class": "structureless",
-      "n": 1000
+      "n": 1000,
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "ms_sanity.dia_entrap_ecoli_sanity.p1_alltarget",
       "base": 13204,
-      "head": 13204,
+      "head": 13507,
       "higher_is_better": true,
       "unit": "count"
     },
     {
       "name": "ms_sanity.dia_entrap_ecoli_sanity.pg_alltarget",
       "base": 1601,
-      "head": 1601,
+      "head": 1589,
       "higher_is_better": true,
       "unit": "count"
     },
     {
       "name": "ms_sanity.dda_entrap_ecoli_sanity.psm1_alltarget",
       "base": 46316,
-      "head": 46316,
+      "head": 45687,
       "higher_is_better": true,
       "unit": "count"
     },
     {
       "name": "workflow.quant_500run_60core.norm_10k_x_500_s",
-      "base": 0.571,
-      "head": 0.587,
+      "base": 0.573,
+      "head": 0.57,
       "higher_is_better": false,
       "unit": "s"
     },
@@ -3259,47 +3310,44 @@
       "base": 0.054,
       "head": 0.054,
       "higher_is_better": false,
-      "unit": "s"
+      "unit": "s",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "workflow.quant_500run_60core.iwpq_100k_x_500_x_6_s",
       "base": 2.339,
       "head": 2.339,
       "higher_is_better": false,
-      "unit": "s"
+      "unit": "s",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "workflow.quant_500run_60core.total_s",
-      "base": 2.964,
-      "head": 2.98,
+      "base": 2.96,
+      "head": 2.969,
       "higher_is_better": false,
-      "unit": "s"
+      "unit": "s",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "workflow.quant_500run_60core.det_1t_vs_60t_max_diff",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
-      "unit": "log2"
+      "unit": "log2",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "workflow.dia_lossless_mzml_gz.precursors_1pct",
       "base": 13204,
-      "head": 13204,
+      "head": 13507,
       "higher_is_better": true,
       "unit": "count"
     },
     {
-      "name": "workflow.dia_numpress_slof_gz.rel_diff_precursors",
-      "base": 0.00167,
-      "head": 0.00167,
-      "higher_is_better": false,
-      "unit": "ratio"
-    },
-    {
       "name": "workflow.dia_hela_acetyl_nterm.unimod1_precursors_1pct",
-      "base": 954,
-      "head": 716,
+      "base": 716,
+      "head": 864,
       "higher_is_better": true,
       "unit": "count"
     },
@@ -3317,7 +3365,8 @@
       "higher_is_better": false,
       "unit": "count",
       "null_class": "structureless",
-      "n": 500
+      "n": 500,
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.multidonor_pseudobulk_fp_5pct",
@@ -3326,53 +3375,54 @@
       "higher_is_better": false,
       "unit": "count",
       "null_class": "structureless",
-      "n": 500
+      "n": 500,
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "workflow.dia_hela_60core.p1_alltarget",
       "base": 97066,
-      "head": 97066,
+      "head": 98654,
       "higher_is_better": true
     },
     {
       "name": "workflow.dia_hela_60core.pg_alltarget",
       "base": 7088,
-      "head": 7088,
+      "head": 7049,
       "higher_is_better": true
     },
     {
       "name": "workflow.dia_hela_60core.entrap_p1",
       "base": 775,
-      "head": 775,
+      "head": 1025,
       "higher_is_better": false
     },
     {
       "name": "workflow.dda_export_ecoli.diann_nonzero_qty_rows",
-      "base": 0,
-      "head": 13630,
+      "base": 13630,
+      "head": 13850,
       "higher_is_better": true
     },
     {
       "name": "workflow.dda_export_ecoli.diann_duplicate_rows",
-      "base": 32665,
+      "base": 0,
       "head": 0,
       "higher_is_better": false
     },
     {
       "name": "workflow.dda_export_ecoli.mzid_sii_preserved",
       "base": 46316,
-      "head": 46316,
+      "head": 45687,
       "higher_is_better": true
     },
     {
       "name": "workflow.dda_export_ecoli.mzid_xsd_errors",
-      "base": 1,
+      "base": 0,
       "head": 0,
       "higher_is_better": false
     },
     {
       "name": "workflow.dia_export_ecoli.mzid_xsd_errors",
-      "base": 1,
+      "base": 0,
       "head": 0,
       "higher_is_better": false
     },
@@ -3407,7 +3457,7 @@
     {
       "name": "workflow.null_5class.c3_5seed_mean_flip_share",
       "base": 0.0659,
-      "head": 0.0659,
+      "head": 0.0958,
       "higher_is_better": false,
       "null_class": "seed"
     },
@@ -3430,21 +3480,223 @@
       "base": 0,
       "head": 0,
       "higher_is_better": false,
-      "null_class": "depth"
+      "null_class": "depth",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.paired_within_donor_fp_5pct",
       "base": 0,
       "head": 0,
       "higher_is_better": false,
-      "null_class": "depth"
+      "null_class": "depth",
+      "carried_over_from": "0.20.2"
     },
     {
       "name": "pbx.null.paired_within_donor_role_swap_err",
       "base": 0.0,
       "head": 0.0,
       "higher_is_better": false,
+      "null_class": "role_swap",
+      "carried_over_from": "0.20.2"
+    },
+    {
+      "name": "packaging.ext_so_mib",
+      "base": 3.334,
+      "head": 3.533,
+      "higher_is_better": false,
+      "spread": null,
+      "unit": "MiB"
+    },
+    {
+      "name": "packaging.sdist_kib",
+      "base": 889.0,
+      "head": 901.1,
+      "higher_is_better": false,
+      "spread": null,
+      "unit": "KiB",
+      "carried_over_from": "0.20.2"
+    },
+    {
+      "name": "packaging.redteam_hardening_tests_pass",
+      "base": 10,
+      "head": 10,
+      "higher_is_better": true,
+      "spread": null,
+      "unit": "count",
+      "carried_over_from": "0.20.2"
+    },
+    {
+      "name": "export.ecoli_dia_unimod4_tags",
+      "base": 1378,
+      "head": 1392,
+      "higher_is_better": true,
+      "spread": null,
+      "unit": "count"
+    },
+    {
+      "name": "export.ecoli_dda_unimod4_tags",
+      "base": 1304,
+      "head": 1309,
+      "higher_is_better": true,
+      "spread": null,
+      "unit": "count"
+    },
+    {
+      "name": "readme_baseline.dia_vs_alphadia_pg_gain_pct",
+      "base": 9.41,
+      "head": 9.41,
+      "higher_is_better": true,
+      "spread": null,
+      "unit": "%",
+      "readme_row": "Library-free DIA",
+      "readme_col": "Identification & Accuracy",
+      "readme_index": 0,
+      "baseline_version": "0.16.0"
+    },
+    {
+      "name": "readme_baseline.dia_vs_alphadia_speedup_x",
+      "base": 3.08,
+      "head": 3.08,
+      "higher_is_better": true,
+      "spread": null,
+      "unit": "x",
+      "readme_row": "Library-free DIA",
+      "readme_col": "Speed & Host Memory",
+      "readme_index": 0,
+      "baseline_version": "0.16.0"
+    },
+    {
+      "name": "readme_baseline.dda_vs_sage_pg_gain_pct",
+      "base": 29.93,
+      "head": 29.93,
+      "higher_is_better": true,
+      "spread": null,
+      "unit": "%",
+      "readme_row": "DDA proteomics",
+      "readme_col": "Identification & Accuracy",
+      "readme_index": 0,
+      "baseline_version": "0.16.0"
+    },
+    {
+      "name": "readme_baseline.dda_vs_sage_ram_reduction_x",
+      "base": 2.51,
+      "head": 2.51,
+      "higher_is_better": true,
+      "spread": null,
+      "unit": "x",
+      "readme_row": "DDA proteomics",
+      "readme_col": "Speed & Host Memory",
+      "readme_index": 0,
+      "baseline_version": "0.16.0"
+    },
+    {
+      "name": "readme_baseline.ptm_vs_pyascore_site_gain_pct",
+      "base": 39.91,
+      "head": 39.91,
+      "higher_is_better": true,
+      "spread": null,
+      "unit": "%",
+      "readme_row": "Phosphosite localization",
+      "readme_col": "Identification & Accuracy",
+      "readme_index": 0,
+      "baseline_version": "0.16.0"
+    },
+    {
+      "name": "ptm.diaphos_mod.pg_eFDP",
+      "base": 2.03,
+      "head": 2.0777,
+      "higher_is_better": false,
+      "spread": null
+    },
+    {
+      "name": "ptm.diaphos_plain.pg_eFDP",
+      "base": 0.905,
+      "head": 0.8772,
+      "higher_is_better": false,
+      "spread": null
+    },
+    {
+      "name": "workflow.dia_hela_60core.n_len_gt_35",
+      "base": 0,
+      "head": 15,
+      "higher_is_better": true,
+      "spread": null
+    },
+    {
+      "name": "workflow.dia_hela_60core.n_len_6",
+      "base": 0,
+      "head": 2868,
+      "higher_is_better": true,
+      "spread": null
+    },
+    {
+      "name": "workflow.dia_hela_60core.n_z5_6",
+      "base": 0,
+      "head": 77,
+      "higher_is_better": true,
+      "spread": null
+    },
+    {
+      "name": "workflow.dia_hela_60core.n_z1",
+      "base": 0,
+      "head": 1696,
+      "higher_is_better": true,
+      "spread": null
+    },
+    {
+      "name": "workflow.dia_hela_60core.wall_s",
+      "base": 260.64,
+      "head": 311.05,
+      "higher_is_better": false,
+      "spread": null
+    },
+    {
+      "name": "workflow.dia_hela_60core.vmhwm_mb",
+      "base": 17116.0,
+      "head": 13863.3,
+      "higher_is_better": false,
+      "spread": null
+    },
+    {
+      "name": "workflow.null_5class.c4_wrong_sp_ecoli_pyro_fp_pg",
+      "base": 0,
+      "head": 0,
+      "higher_is_better": false,
+      "spread": null,
       "null_class": "role_swap"
+    },
+    {
+      "name": "workflow.null_5class.c5_noise_n50_fp",
+      "base": 0,
+      "head": 0,
+      "higher_is_better": false,
+      "spread": null,
+      "null_class": "structureless"
+    },
+    {
+      "name": "workflow.null_5class.c5_noise_n200_fp",
+      "base": 0,
+      "head": 0,
+      "higher_is_better": false,
+      "spread": null,
+      "null_class": "structureless"
     }
-  ]
+  ],
+  "tims_32g_pxd046085": {
+    "specimen": "P4439_03_1_1_5307.d",
+    "machine": "c3d-standard-8 (8 vCPU, 32 GiB cap_memory=True)",
+    "threads": 8,
+    "src_sha256": "8363ea6f18d561a4d23c29c8b28ac37f0602f4e60219bc2a87e1a34b9de99b6e",
+    "n_human_prots": 20414,
+    "n_arath_prots": 27368,
+    "rc": 0,
+    "wall_s": 3090.44,
+    "vmhwm_gib": 30.545,
+    "precursors_1pct": 20297,
+    "peptides_1pct": 18151,
+    "pgs_1pct": 2436,
+    "entrap_peptides": 13,
+    "entrap_fdp_pct": 0.072,
+    "note": "Unpaired live 32.0 GiB hard-limit capability proof on v0.22.0; v0.20.2 was not re-measured in this receipt."
+  }
 }

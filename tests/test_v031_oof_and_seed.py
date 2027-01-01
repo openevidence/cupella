@@ -11,9 +11,9 @@ from cupella import engine, library
 
 
 def test_version_and_search_signature() -> None:
-    assert cupella.__version__ == "0.20.2"
+    assert cupella.__version__ == "0.22.0"
     params = list(inspect.signature(cupella.search).parameters.keys())
-    assert len(params) == 11, f"Expected 11-arg cupella.search API, got {params}"
+    assert len(params) == 12, f"Expected 11-arg cupella.search API, got {params}"
 
 
 def test_decoy_seed_changes_decoys_not_targets(tmp_path: Path) -> None:

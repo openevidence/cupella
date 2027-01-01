@@ -178,9 +178,11 @@ CUPELLA_IRLS_CLONES inline void tile_curvature(const float* __restrict z, size_t
     for (size_t r = 0; r < rows; ++r) H[columns * P + columns] += w[r];
 }
 
-// Labels, and the pre-looked-up active table values of every row (`n x columns`), for the regression on the tables.
+// Labels and compact uint8 step indices + active lookup tables for tiled L1-cache regression (0-byte z_all materialization).
 struct Labelled {
-    const float* z_all;                 // n x columns contiguous float32
+    const uint8_t* step_col;            // C x n uint8 step indices
+    const size_t* active;               // A active column indices
+    const float* values;                // A x (kSteps + 1) float32 lookup table
     const float* right;
     int64_t n;
     size_t columns;
@@ -191,7 +193,8 @@ struct Labelled {
 inline double log_loss(const Labelled& x, const std::vector<double>& weight, std::vector<double>& g, std::vector<double>* H,
                        std::vector<double>& part, std::vector<float>& curved, [[maybe_unused]] int n_threads) {
     constexpr int kBlocks = 64;
-    const size_t A = x.columns, P = A + 1;
+    constexpr size_t W = Evidence::kSteps + 1;
+    const size_t A = x.columns, P = A + 1, un = static_cast<size_t>(x.n);
     std::vector<float> w(A);
     for (size_t a = 0; a < A; ++a) w[a] = static_cast<float>(weight[a]);
     part.resize(static_cast<size_t>(kBlocks) * (P + 1));
@@ -202,6 +205,7 @@ inline double log_loss(const Labelled& x, const std::vector<double>& weight, std
     #pragma omp parallel num_threads(std::max(1, n_threads))
 #endif
     {
+        std::vector<float> z_tile(kTile * A);
         std::vector<float> lit(H != nullptr ? kTile * A : 0);
 #ifdef _OPENMP
         #pragma omp for schedule(static)
@@ -213,7 +217,12 @@ inline double log_loss(const Labelled& x, const std::vector<double>& weight, std
             const int64_t last = x.n * (b + 1) / kBlocks;
             for (int64_t first = x.n * b / kBlocks; first < last; first += static_cast<int64_t>(kTile)) {
                 const size_t rows = std::min(kTile, static_cast<size_t>(last - first));
-                const float* const z_ptr = x.z_all + static_cast<size_t>(first) * A;
+                for (size_t a = 0; a < A; ++a) {
+                    const uint8_t* __restrict sc = x.step_col + x.active[a] * un + static_cast<size_t>(first);
+                    const float* __restrict va = x.values + a * W;
+                    for (size_t r = 0; r < rows; ++r) z_tile[r * A + a] = va[sc[r]];
+                }
+                const float* const z_ptr = z_tile.data();
                 std::array<float, kTile> score{}, heavy{};
                 std::array<double, kTile> error{};
                 tile_scores(z_ptr, rows, A, w.data(), score.data());
@@ -343,31 +352,14 @@ inline Evidence fit_evidence(const float* base, int64_t n_base, const float* mor
     [[maybe_unused]] const int nt = std::max(1, n_threads);
     const size_t C = static_cast<size_t>(n_columns), un = static_cast<size_t>(n);
     std::vector<float> edge(C * S);
-    std::vector<float> col_vec(C * un);
     std::vector<uint8_t> step_vec(C * un);
-    float* const col_data = col_vec.data();
     uint8_t* const step_col = step_vec.data();
-    constexpr int64_t kTileT = 64;
-#ifdef _OPENMP
-    #pragma omp parallel for num_threads(nt) schedule(static)
-#endif
-    for (int64_t k0 = 0; k0 < n; k0 += kTileT) {
-        const int64_t k1 = std::min<int64_t>(n, k0 + kTileT);
-        for (int64_t k = k0; k < k1; ++k) {
-            const int64_t r = x.index[k];
-            const float* __restrict xb = (x.n_base > 0) ? (x.base + r * x.n_base) : nullptr;
-            const float* __restrict xm = (x.n_more > 0) ? (x.more + r * x.n_more) : nullptr;
-            for (size_t c = 0; c < C; ++c) {
-                const int32_t rc = column[c];
-                col_data[c * un + static_cast<size_t>(k)] = (rc < x.n_base) ? xb[rc] : xm[rc - x.n_base];
-            }
-        }
-    }
     std::vector<int64_t> count(C * W * 2, 0);
 #ifdef _OPENMP
     #pragma omp parallel num_threads(nt)
 #endif
     {
+        std::vector<float> col_one(un);
         std::vector<float> a_v, b_v;
         a_v.reserve(good.size());
         b_v.reserve(bad.size());
@@ -376,11 +368,16 @@ inline Evidence fit_evidence(const float* base, int64_t n_base, const float* mor
 #endif
         for (int32_t ci = 0; ci < n_columns; ++ci) {
             const size_t c = static_cast<size_t>(ci);
-            const float* __restrict src = col_data + c * un;
+            const int32_t rc = column[ci];
+            const bool in_base = (rc < x.n_base);
+            const float* const mat = in_base ? x.base : x.more;
+            const int64_t stride = in_base ? x.n_base : x.n_more;
+            const int64_t col_off = in_base ? static_cast<int64_t>(rc) : static_cast<int64_t>(rc - x.n_base);
             a_v.clear();
             b_v.clear();
             for (int64_t k = 0; k < n; ++k) {
-                const float v = src[static_cast<size_t>(k)];
+                const float v = mat[static_cast<int64_t>(x.index[k]) * stride + col_off];
+                col_one[static_cast<size_t>(k)] = v;
                 if (std::isfinite(v)) (right[k] > 0.5f ? a_v : b_v).push_back(v);
             }
             float* const ec = edge.data() + c * S;
@@ -388,7 +385,7 @@ inline Evidence fit_evidence(const float* base, int64_t n_base, const float* mor
             uint8_t* __restrict dst = step_col + c * un;
             int64_t* __restrict cnt_c = count.data() + c * W * 2;
             for (int64_t k = 0; k < n; ++k) {
-                const int32_t st = step_of_one(src[static_cast<size_t>(k)], ec);
+                const int32_t st = step_of_one(col_one[static_cast<size_t>(k)], ec);
                 dst[static_cast<size_t>(k)] = static_cast<uint8_t>(st);
                 ++cnt_c[static_cast<size_t>(st) * 2 + (right[k] > 0.5f ? 1U : 0U)];
             }
@@ -455,16 +452,20 @@ inline Evidence fit_evidence(const float* base, int64_t n_base, const float* mor
         weight[A] = like->start;
         e.penalty = std::min(like->penalty, static_cast<double>(A));
     }
-    // Compute `e.lot[k]` from `(col_data, step_col)` BEFORE freeing the 57 MB `col_vec` buffer (`0.000000`-ULP exact!):
+    // Compute `e.lot[k]` directly from `(x.base, x.more, step_col)` with zero C*n float copy (`0.000000`-ULP exact!):
 #ifdef _OPENMP
     #pragma omp parallel for num_threads(nt) schedule(static)
 #endif
     for (int64_t k = 0; k < n; ++k) {
+        const int64_t r = x.index[k];
+        const float* __restrict xb = (x.n_base > 0) ? (x.base + r * x.n_base) : nullptr;
+        const float* __restrict xm = (x.n_more > 0) ? (x.more + r * x.n_more) : nullptr;
         uint64_t mixed = 0x9E3779B97F4A7C15ULL;
         for (size_t a = 0; a < A; ++a) {
             const size_t ac = active[a];
+            const int32_t rc = column[ac];
             const uint8_t s = step_col[ac * un + static_cast<size_t>(k)];
-            const float fv = col_data[ac * un + static_cast<size_t>(k)];
+            const float fv = (rc < x.n_base) ? xb[rc] : xm[rc - x.n_base];
             const uint32_t bits = (fv == 0.0f) ? 0u : (std::isnan(fv) ? 0x7FC00000u : std::bit_cast<uint32_t>(fv));
             mixed = (mixed ^ static_cast<uint64_t>(bits) ^ (static_cast<uint64_t>(s) << 32)) * 0x9E3779B97F4A7C15ULL;
         }
@@ -475,24 +476,7 @@ inline Evidence fit_evidence(const float* base, int64_t n_base, const float* mor
         mixed ^= mixed >> 31;
         e.lot[static_cast<size_t>(k)] = static_cast<uint32_t>(mixed >> 32);
     }
-    std::vector<float>().swap(col_vec);
-    std::vector<float> z_vec(un * A);
-    float* const z_all = z_vec.data();
-#ifdef _OPENMP
-    #pragma omp parallel for num_threads(nt) schedule(static)
-#endif
-    for (int64_t k0 = 0; k0 < n; k0 += kTileT) {
-        const int64_t k1 = std::min<int64_t>(n, k0 + kTileT);
-        for (size_t a = 0; a < A; ++a) {
-            const uint8_t* __restrict sc = step_col + active[a] * un;
-            const float* __restrict va = values.data() + a * W;
-            for (int64_t k = k0; k < k1; ++k) {
-                z_all[static_cast<size_t>(k) * A + a] = va[sc[static_cast<size_t>(k)]];
-            }
-        }
-    }
-    weigh_tables({z_all, right, n, A}, weight, e.penalty, nt);
-    std::vector<float>().swap(z_vec);
+    weigh_tables({step_col, active.data(), values.data(), right, n, A}, weight, e.penalty, nt);
     e.start = weight[A];
     for (size_t a = 0; a < A; ++a) {
         e.column[a] = column[active[a]];

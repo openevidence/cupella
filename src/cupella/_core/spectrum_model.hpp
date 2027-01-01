@@ -55,7 +55,7 @@ struct MatchBatch {
 namespace spectrum_model {
 
 constexpr int kMaxLength = 127;
-constexpr int kMaxFragmentCharge = 2;       // the search scores singly and doubly charged fragments
+constexpr int kMaxFragmentCharge = 4;       // unified fragment charge support 1 <= fz <= max(1, min(z - 1, 4))
 constexpr int kContext = 26;                // columns that describe one ion
 constexpr int kMeasures = 9;                // columns that describe the agreement of one match
 constexpr int kResidues = 21;               // twenty amino acids and "other or none"
@@ -163,7 +163,7 @@ struct Ion {
 // sites only for ions that are the same wherever the phosphates sit.
 template <class Sink>
 inline void for_each_ion(const Peptide& p, Sink&& sink) {
-    const int max_charge = std::min(kMaxFragmentCharge, p.charge);
+    const int max_charge = std::max(1, std::min(kMaxFragmentCharge, p.charge - 1));
     const int all_phospho = p.phospho[static_cast<size_t>(p.length - 1)];
     for (int type = 0; type < 2; ++type) {
         for (int z = 1; z <= max_charge; ++z) {

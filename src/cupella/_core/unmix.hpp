@@ -8,6 +8,7 @@
 #include "chemistry.hpp"
 #include "dda_core.hpp"
 #include "fragment_peaks.hpp"
+#include "ms1_charge.hpp"
 #include "mzml_reader.hpp"
 #include "spectrum_model.hpp"
 #include <algorithm>
@@ -22,8 +23,8 @@
 namespace cupella {
 
 struct UnmixOptions {
-    int min_charge = 2;
-    int max_charge = 4;
+    int min_charge = 1;
+    int max_charge = 6;
     double default_half_width = 0.7;    // isolation half-width (Th) when the file does not state it
     bool phospho_losses = false;        // precursors may lose phosphoric acid
 };
@@ -215,16 +216,19 @@ inline Unmixed unmix_spectra(const SpectraRun& run, const MatchBatch& confident,
             auto& list = found[static_cast<size_t>(s)];
             for (int64_t q : order) {
                 if (used[static_cast<size_t>(q)] != 0) continue;
-                const size_t before = list.size();
-                for (int z = opt.min_charge; z <= opt.max_charge; ++z) {
-                    // A charge needs a second isotope as its witness.
-                    if (w.strongest_near(unmix_detail::isotope_mz(w.mz[q], 1, z), survey_tol_ppm) < 0 && w.strongest_near(unmix_detail::isotope_mz(w.mz[q], -1, z), survey_tol_ppm) < 0) continue;
-                    const double mono = unmix_detail::monoisotopic_mz(w, q, z, survey_tol_ppm);
+                std::array<ms1_charge::EnvelopeFit, 6> fits{};
+                const int nf = ms1_charge::emit_charges(
+                    w.mz, w.intensity, w.n, q, opt.min_charge, opt.max_charge, survey_tol_ppm, used.data(), fits
+                );
+                if (nf == 0) continue;
+                for (int fi = 0; fi < nf; ++fi) {
+                    const ms1_charge::EnvelopeFit& fit = fits[static_cast<size_t>(fi)];
                     bool known = false;
-                    for (const DdaQuery& e : list) known |= e.charge == z && std::abs(e.precursor_mz - mono) <= mono * survey_tol_ppm * 1e-6;
-                    if (!known) list.push_back(DdaQuery{static_cast<int32_t>(s), z, mono});
+                    for (const DdaQuery& e : list)
+                        known |= e.charge == fit.charge && std::abs(e.precursor_mz - fit.mono_mz) <= fit.mono_mz * survey_tol_ppm * 1e-6;
+                    if (!known) list.push_back(DdaQuery{static_cast<int32_t>(s), fit.charge, fit.mono_mz});
                 }
-                for (size_t k = before; k < list.size(); ++k) use_envelope(list[k].precursor_mz, list[k].charge);
+                for (int fi = 0; fi < nf; ++fi) use_envelope(fits[static_cast<size_t>(fi)].mono_mz, fits[static_cast<size_t>(fi)].charge);
             }
             traces.clear();
             for (const DdaQuery& e : list) add_precursor_traces(e.precursor_mz, e.charge, opt.phospho_losses, tol, traces);

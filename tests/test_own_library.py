@@ -169,13 +169,13 @@ def test_groups_hold_one_form_of_every_decoy_for_each_form_of_the_target(max_mis
 def test_what_the_direct_search_met_is_told_for_every_form_and_charge() -> None:
     rng = np.random.default_rng(6)
     pair, sig, charge = rng.integers(0, 60, 150), rng.choice([0, 1, 257, 2], 150), rng.integers(1, 7, 150)
-    won = np.unique((((pair << 16) | sig) << 3) | charge)
-    met = {(int(k) >> 19, (int(k) >> 3) & 0xFFFF, int(k) & 7) for k in won}
-    form = np.array([(p << 16) | s for p in range(70) for s in (0, 1, 2, 257)])
+    won = np.unique((((pair << 32) | sig) << 3) | charge)
+    met = {(int(k) >> 35, (int(k) >> 3) & 0xFFFFFFFF, int(k) & 7) for k in won}
+    form = np.array([(p << 32) | s for p in range(70) for s in (0, 1, 2, 257)])
     at_charge, in_other_form = already_met(won, form)
     for f, here, other in zip(form.tolist(), at_charge.tolist(), in_other_form.tolist()):
-        assert here == [(f >> 16, f & 0xFFFF, z) in met for z in range(5)]
-        assert other == any(p == f >> 16 and s != f & 0xFFFF for p, s, _ in met)
+        assert here == [(f >> 32, f & 0xFFFFFFFF, z) in met for z in range(7)]
+        assert other == any(p == f >> 32 and s != f & 0xFFFFFFFF for p, s, _ in met)
 
 
 def _retention_data(rng: np.random.Generator, n: int) -> dict:
@@ -408,7 +408,7 @@ def test_oxidized_forms_are_called_where_they_are_and_not_beside_every_peptide(t
     lib = result.own_library
     start = np.flatnonzero(lib.decoy_rank == 0)
     size = np.diff(np.concatenate([start, [lib.n_prec]]))
-    modified = (lib.stratum[start] & 0xFFFFFF) > 0
+    modified = (lib.stratum[start] & 0xFFFFFFFF) > 0
     away = np.abs(lib.precursor_mz - np.repeat(lib.precursor_mz[start], size)) * lib.charge
     tested = np.add.reduceat(lib.displaced & (away < 7), start)
     there = np.array([lib.pep_seq[i] in run["present"] for i in start.tolist()])
@@ -703,7 +703,7 @@ def test_direct_evidence_seeds_rescoring_when_raw_rank_score_has_few_anchors() -
     chosen, sc, _, diag_yes = engine._dia_group_cv_rescore_and_pick(
         x_base, np.zeros(n, dtype=np.float32), fnames, np.zeros(n, dtype=bool),
         x_base[:, 0].astype(np.float64), is_t, pair_id, np.arange(n, dtype=np.int64), np.zeros(n, dtype=np.int32),
-        rt_apex, np.full(n, 4.0, dtype=np.float32), irt, rt_feats, (0.0, 60.0), rm0, 4.0, m, 3, n_folds=3, cv_group_id=gid, more=more_sig,
+        rt_apex, np.full(n, 4.0, dtype=np.float32), irt, rt_feats, (0.0, 60.0), rm0, 4.0, m, 3, n_folds=3, cv_group_id=gid, more=more_sig, has_direct_col=True,
     )
     assert diag_yes["used_rescoring"]
     q, win = engine._fast_mk_qvalues(sc, is_t[chosen], pair_id[chosen], m, n_pairs)

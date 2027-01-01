@@ -34,6 +34,7 @@ constexpr int kKernel = 5;
 constexpr int kHalf = kKernel / 2;
 constexpr int kDepth = 3;
 constexpr int kTokens = 25;         // 0=pad, 1..20=AA, 21=M(ox), 22=pS, 23=pT, 24=pY
+constexpr uint8_t kNtermFlag = 0x80;// independent additive N-terminal modification bit (never overwrites residue 0)
 constexpr int kPos = 10;            // distance from N- and C-terminus, clamped to 0..9
 constexpr int kHid = 128;
 constexpr int kBatch = 128;
@@ -72,7 +73,7 @@ struct TokenBank {
     std::vector<int32_t> off;       // size n + 1
     std::vector<uint64_t> hash;     // canonical per-sequence hash
 
-    static TokenBank build(const std::vector<std::string>& seqs, const int16_t* mod_pos = nullptr, const uint8_t* mod_type = nullptr) {
+    static TokenBank build(const std::vector<std::string>& seqs, const int16_t* mod_pos = nullptr, const uint8_t* mod_type = nullptr, int stride = 2, uint64_t nterm_mod_mask = 0, bool has_nterm_mask = false) {
         TokenBank b;
         const size_t n = seqs.size();
         b.off.resize(n + 1, 0);
@@ -83,22 +84,27 @@ struct TokenBank {
         }
         b.tok.resize(total, 0);
         b.hash.resize(n, 0);
+        const int n_cols = std::max(0, stride);
         for (size_t i = 0; i < n; ++i) {
             const std::string& s = seqs[i];
             const int L = static_cast<int>(s.size());
             uint8_t* dst = b.tok.data() + b.off[i];
             for (int t = 0; t < L; ++t) dst[t] = aa_token(s[static_cast<size_t>(t)]);
-            if (mod_pos != nullptr && mod_type != nullptr) {
-                for (int m = 0; m < 2; ++m) {
-                    const int p = static_cast<int>(mod_pos[2 * i + m]);
-                    const uint8_t mt = mod_type[2 * i + m];
+            if (mod_pos != nullptr && mod_type != nullptr && n_cols > 0) {
+                for (int m = 0; m < n_cols; ++m) {
+                    const int p = static_cast<int>(mod_pos[i * static_cast<size_t>(n_cols) + static_cast<size_t>(m)]);
+                    const uint8_t mt = static_cast<uint8_t>(mod_type[i * static_cast<size_t>(n_cols) + static_cast<size_t>(m)] & 63);
                     if (p < 0 || p >= L || mt == 0) continue;
-                    if (mt == 1 && s[static_cast<size_t>(p)] == 'M') dst[p] = 21;
+                    const uint8_t nt_bit = static_cast<uint8_t>(dst[p] & kNtermFlag);
+                    if (mt == 1 && s[static_cast<size_t>(p)] == 'M') dst[p] = static_cast<uint8_t>(nt_bit | 21);
                     else if (mt == 2 || mt == 3) {
                         const char c = s[static_cast<size_t>(p)];
-                        if (c == 'S') dst[p] = 22;
-                        else if (c == 'T') dst[p] = 23;
-                        else if (c == 'Y') dst[p] = 24;
+                        if (c == 'S') dst[p] = static_cast<uint8_t>(nt_bit | 22);
+                        else if (c == 'T') dst[p] = static_cast<uint8_t>(nt_bit | 23);
+                        else if (c == 'Y') dst[p] = static_cast<uint8_t>(nt_bit | 24);
+                    } else if (p == 0 && (has_nterm_mask ? ((mt < 64) && (((nterm_mod_mask >> mt) & 1ULL) != 0ULL)) : (mt >= 4))) {
+                        // Independent additive N-terminal modification flag: preserves any co-occurring residue-0 mod (e.g. M(ox))!
+                        dst[0] = static_cast<uint8_t>(dst[0] | kNtermFlag);
                     }
                 }
             }
@@ -263,7 +269,7 @@ CUPELLA_RT_CLONES inline void adam_update(const AdamStep& a, float clip, const d
 struct Layout {
     int n_global = 0;
     int head_in = 0;
-    size_t off_aa = 0, off_front = 0, off_back = 0;
+    size_t off_aa = 0, off_front = 0, off_back = 0, off_nterm = 0;
     std::array<size_t, kDepth> off_w{}, off_b{};
     size_t off_h1 = 0, off_hb1 = 0, off_h2 = 0, off_hb2 = 0;
     size_t total = 0;
@@ -273,6 +279,7 @@ struct Layout {
         off_aa = p; p += kTokens * kDim;
         off_front = p; p += kPos * kDim;
         off_back = p; p += kPos * kDim;
+        off_nterm = p; p += kDim;
         for (int l = 0; l < kDepth; ++l) {
             off_w[static_cast<size_t>(l)] = p; p += kKernel * kDim * kDim;
             off_b[static_cast<size_t>(l)] = p; p += kDim;
@@ -305,6 +312,8 @@ struct Scratch {
 };
 
 struct RtConvModel {
+    uint64_t nterm_mod_mask = 0;
+    bool has_nterm_mask = false;
     Layout lay;
     std::vector<float> w;           // empty if valid == false
     std::vector<float> g_mu, g_inv_sd;
@@ -320,9 +329,13 @@ struct RtConvModel {
         const float* E_aa = w.data() + lay.off_aa;
         const float* E_fr = w.data() + lay.off_front;
         const float* E_bk = w.data() + lay.off_back;
+        const float* E_nt = w.data() + lay.off_nterm;
         float* h0 = sc.h[0].data();
         for (int t = 0; t < L; ++t) {
-            const uint8_t tk = tok[t] < kTokens ? tok[t] : 0;
+            const uint8_t raw_tk = tok[t];
+            const uint8_t base_tk = static_cast<uint8_t>(raw_tk & 0x7F);
+            const uint8_t tk = base_tk < kTokens ? base_tk : 0;
+            const bool has_nt = (raw_tk & kNtermFlag) != 0;
             const int pf = std::min(t, kPos - 1);
             const int pb = std::min(L - 1 - t, kPos - 1);
             const float* ea = E_aa + tk * kDim;
@@ -330,9 +343,9 @@ struct RtConvModel {
             const float* eb = E_bk + pb * kDim;
             float* dst = h0 + t * kDim;
             if (tk == 0) {
-                for (int j = 0; j < kDim; ++j) dst[j] = ef[j] + eb[j];
+                for (int j = 0; j < kDim; ++j) dst[j] = ef[j] + eb[j] + (has_nt ? E_nt[j] : 0.0f);
             } else {
-                for (int j = 0; j < kDim; ++j) dst[j] = ea[j] + ef[j] + eb[j];
+                for (int j = 0; j < kDim; ++j) dst[j] = ea[j] + ef[j] + eb[j] + (has_nt ? E_nt[j] : 0.0f);
             }
         }
         for (int l = 0; l < kDepth; ++l) {
@@ -425,9 +438,13 @@ struct RtConvModel {
         float* gE_aa = grad + lay.off_aa;
         float* gE_fr = grad + lay.off_front;
         float* gE_bk = grad + lay.off_back;
+        float* gE_nt = grad + lay.off_nterm;
         const float* dh0 = sc.d_cur.data();
         for (int t = 0; t < L; ++t) {
-            const uint8_t tk = tok[t] < kTokens ? tok[t] : 0;
+            const uint8_t raw_tk = tok[t];
+            const uint8_t base_tk = static_cast<uint8_t>(raw_tk & 0x7F);
+            const uint8_t tk = base_tk < kTokens ? base_tk : 0;
+            const bool has_nt = (raw_tk & kNtermFlag) != 0;
             const int pf = std::min(t, kPos - 1);
             const int pb = std::min(L - 1 - t, kPos - 1);
             const float* src = dh0 + t * kDim;
@@ -438,6 +455,9 @@ struct RtConvModel {
             float* gf = gE_fr + pf * kDim;
             float* gb = gE_bk + pb * kDim;
             for (int j = 0; j < kDim; ++j) { gf[j] += src[j]; gb[j] += src[j]; }
+            if (has_nt) {
+                for (int j = 0; j < kDim; ++j) gE_nt[j] += src[j];
+            }
         }
     }
 

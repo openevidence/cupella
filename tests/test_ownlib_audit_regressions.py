@@ -295,7 +295,7 @@ def test_fisher_direct_evidence_seed_is_scale_invariant_zero_cliff() -> None:
         chosen, sc, _, _ = engine._dia_group_cv_rescore_and_pick(
             x_base, np.zeros(n, dtype=np.float32), fnames, np.zeros(n, dtype=bool),
             x_base[:, 0].astype(np.float64), is_t, pair_id, np.arange(n, dtype=np.int64), np.zeros(n, dtype=np.int32),
-            rt_apex, np.full(n, 4.0, dtype=np.float32), irt, rt_feats, (0.0, 60.0), rm0, 4.0, m, 2, n_folds=3, cv_group_id=gid, more=m_scaled,
+            rt_apex, np.full(n, 4.0, dtype=np.float32), irt, rt_feats, (0.0, 60.0), rm0, 4.0, m, 2, n_folds=3, cv_group_id=gid, more=m_scaled, has_direct_col=True,
         )
         if ref_sc is None:
             ref_sc = sc

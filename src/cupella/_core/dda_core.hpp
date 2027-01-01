@@ -35,8 +35,9 @@ struct PsmHit {
     int32_t decoy_rank = 0;
     int32_t orig_pep_id = -1;
     int32_t seq_idx = -1;
-    int8_t  mod_pos[2] = {-1, -1};
-    uint8_t mod_type[2] = {0, 0};
+    static constexpr int kMaxMods = Peptidoform::kMaxMods;
+    int8_t  mod_pos[kMaxMods] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    uint8_t mod_type[kMaxMods] = {0, 0, 0, 0, 0, 0, 0, 0};
     uint8_t n_mods = 0;
     uint8_t missed = 0;
     uint8_t semi = 0;
@@ -366,13 +367,13 @@ inline uint64_t label_free_cand_hash(
 ) {
     uint64_t h = fnv1a_64(seq);
     uint64_t p = static_cast<uint64_t>(static_cast<uint32_t>(pf.pair_id));
+    for (uint8_t m = 0; m < pf.n_mods && m < Peptidoform::kMaxMods; ++m) {
+        uint64_t mv = (static_cast<uint64_t>(static_cast<uint8_t>(pf.mod_pos[m])) << 8) | static_cast<uint64_t>(pf.mod_type[m]) | (static_cast<uint64_t>(m) << 24); h ^= splitmix64(mv);
+    }
     uint64_t meta = static_cast<uint64_t>(static_cast<uint8_t>(charge))
                   | (static_cast<uint64_t>(static_cast<uint8_t>(iso_err)) << 8)
                   | (static_cast<uint64_t>(pf.n_mods) << 16)
-                  | (static_cast<uint64_t>(pf.mod_type[0]) << 24)
-                  | (static_cast<uint64_t>(static_cast<uint8_t>(pf.mod_pos[0])) << 32)
-                  | (static_cast<uint64_t>(pf.mod_type[1]) << 40)
-                  | (static_cast<uint64_t>(static_cast<uint8_t>(pf.mod_pos[1])) << 48);
+                  | (static_cast<uint64_t>(pf.is_comp) << 24);
     h ^= splitmix64(p);
     h ^= splitmix64(meta);
     return splitmix64(h);
@@ -385,6 +386,9 @@ struct ScoredCandidate {
     int32_t pf_idx = -1;
     int8_t charge = 0;
     int8_t iso_err = 0;
+    uint8_t has_placed = 0;
+    int8_t placed_pos[Peptidoform::kMaxMods] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    uint8_t placed_type[Peptidoform::kMaxMods] = {0, 0, 0, 0, 0, 0, 0, 0};
     double hyperscore = 0.0, poisson_ll = 0.0, xcorr = 0.0, xcorr_z = 0.0, nl_xcorr = 0.0;
     double matched_int_frac = 0.0, sqrt_cosine = 0.0, series_cont = 0.0, max_run = 0.0;
     double n_b = 0.0, n_y = 0.0, n_b2 = 0.0, n_y2 = 0.0, n_theo = 0.0;
@@ -492,12 +496,26 @@ public:
         const double z_precursor = out.pre_ppm * inverse_sigma_;
         const double precursor_ll = set_.precursor_sigma_ppm > 0.0 ? -2.5 * std::log1p(0.25 * z_precursor * z_precursor) : 0.0;
 
+        Peptidoform pf_use = pf;
+        if (pf.is_comp != 0 && pf.n_mods > 0) {
+            place_composition_mods(pf_use, seq, candidate.charge);
+            out.has_placed = 1;
+            for (int m = 0; m < Peptidoform::kMaxMods; ++m) {
+                out.placed_pos[m] = pf_use.mod_pos[m];
+                out.placed_type[m] = pf_use.mod_type[m];
+            }
+        }
         Tally t;
-        set_masses(pf, seq);
+        set_masses(pf_use, seq);
         visit_ions(seq, candidate.charge, [&](double mz, Ion ion, int charge) { count(mz, ion, charge, t); });
 
         const int nb = t.n_b + t.n_b2, ny = t.n_y + t.n_y2;
-        if (nb + ny > 0) out.hyperscore = log_factorial(nb) + log_factorial(ny) + std::log(std::max(1e-12, (t.matched * inverse_strongest_) * 100.0));
+        if (nb + ny > 0) {
+            const double hs_raw = poisson_upper_tail_surprise(nb, t.exp_b)
+                                + poisson_upper_tail_surprise(ny, t.exp_y)
+                                + std::log(std::max(1e-12, (t.matched * inverse_strongest_) * 100.0));
+            out.hyperscore = hs_raw - static_cast<double>(pf.multiplicity_penalty);
+        }
         if (t.signal > 0.0) {
             const double v = std::max(1e-6, t.variance), u = t.signal / v;
             out.xcorr_z = v * (u < 1e-4 ? 0.5 * u * u : (1.0 + u) * std::log1p(u) - u);
@@ -506,7 +524,7 @@ public:
         }
         out.poisson_ll = t.evidence;
         out.frag_mass_ll = t.mass_evidence;
-        out.comb = 0.50 * out.hyperscore + 0.30 * t.evidence + 0.35 * out.xcorr_z + 0.35 * t.mass_evidence + precursor_ll + set_.isotope_prior(candidate.isotope);
+        out.comb = 0.50 * out.hyperscore + 0.30 * t.evidence + 0.35 * out.xcorr_z + 0.35 * t.mass_evidence + precursor_ll + set_.isotope_prior(candidate.isotope) - 0.50 * static_cast<double>(pf.multiplicity_penalty);
         if (nb + ny < 2 && !(t.evidence > 2.0) && !(out.xcorr_z > 4.0)) return false;
         out.xcorr = t.signal;
         out.matched_int_frac = std::min(1.0, t.matched * inverse_current_);
@@ -556,7 +574,8 @@ public:
 
     // Median and median absolute deviation of the fragment mass errors, in ppm and Da.
     void mass_errors(PsmHit& h) {
-        const Peptidoform& pf = db_.peptidoform(static_cast<size_t>(h.pf_idx));
+        Peptidoform pf = db_.peptidoform(static_cast<size_t>(h.pf_idx));
+        for (int m = 0; m < PsmHit::kMaxMods; ++m) { pf.mod_pos[m] = h.mod_pos[m]; pf.mod_type[m] = h.mod_type[m]; }
         const std::string_view seq = db_.seq_view(pf.seq_idx);
         set_masses(pf, seq);
         errors_ppm_.clear(); errors_da_.clear();
@@ -593,11 +612,121 @@ private:
         double squared_errors = 0.0;
         double signal = 0.0, variance = 0.0, evidence = 0.0, mass_evidence = 0.0;
         double matched = 0.0, matched_root = 0.0;
+        double exp_b = 0.0, exp_y = 0.0;
     };
 
-    static inline double log_factorial(int n) noexcept {
-        static const std::array<double, 256> table = [] { std::array<double, 256> t{}; for (int k = 0; k < 256; ++k) t[static_cast<size_t>(k)] = std::lgamma(k + 1.0); return t; }();
-        return table[static_cast<size_t>(std::min(n, 255))];
+    static inline double poisson_upper_tail_surprise(int k_obs, double mu) noexcept {
+        if (k_obs <= 0) return 0.0;
+        const double mu_c = std::max(1e-6, mu);
+        if (k_obs == 1) return -std::log(std::max(1e-300, -std::expm1(-mu_c)));
+        if (mu_c >= static_cast<double>(k_obs)) {
+            double term = std::exp(-mu_c), cdf = term;
+            for (int j = 1; j < k_obs; ++j) {
+                term *= mu_c / static_cast<double>(j);
+                cdf += term;
+            }
+            return -std::log(std::max(1e-300, 1.0 - cdf));
+        }
+        const double log_pk = static_cast<double>(k_obs) * std::log(mu_c) - mu_c - std::lgamma(static_cast<double>(k_obs) + 1.0);
+        double s = 1.0, ratio = 1.0;
+        for (int j = 1; j < 32; ++j) {
+            ratio *= mu_c / static_cast<double>(k_obs + j);
+            s += ratio;
+            if (ratio < 1e-12 * s) break;
+        }
+        return std::max(0.0, -(log_pk + std::log(s)));
+    }
+
+    void place_composition_mods(Peptidoform& pf, std::string_view seq, int charge) const noexcept {
+        const size_t n = seq.size();
+        if (n < 3 || pf.n_mods == 0) return;
+        const bool pnt = (pf.pair_id >= 0 && static_cast<size_t>(pf.pair_id) < db_.family_is_prot_nterm.size())
+                       ? (db_.family_is_prot_nterm[static_cast<size_t>(pf.pair_id)] != 0) : false;
+        int8_t spos[256]; uint8_t stype[256]; uint8_t ssite[256];
+        const size_t ns = db_.collect_mod_sites(seq, pnt, spos, stype, ssite);
+        if (ns == 0) return;
+        const int shift = db_.displaced ? (pf.mod_type[0] >> 6) : 0;
+        if (shift > 0) for (size_t i = 0; i < ns; ++i) stype[i] = displaced_code(stype[i], shift);
+
+        double base_pref[kMostResidues]{};
+        double acc = db_.static_nterm_mass;
+        for (size_t k = 0; k < n; ++k) {
+            acc += db_.aa_table[static_cast<unsigned char>(seq[k])];
+            base_pref[k] = acc;
+        }
+        const double total_m = pf.neutral_mass;
+        const int max_fz = std::max(1, std::min(charge - 1, 4));
+        auto probe_ion = [&](double tmz) noexcept -> double {
+            if (tmz < lowest_ || tmz > highest_) return 0.0;
+            const double at = tmz * scale_ + set_.fragment.shift_da;
+            const double half = std::max(set_.fragment.da, at * ppm_);
+            const int k = near(at) ? detail::find_best_indexed(kept_mz_.data(), kept_intensity_.data(), kept_cell_.data(), at, half) : -1;
+            return k >= 0 ? static_cast<double>(kept_root_[static_cast<size_t>(k)]) : 0.0;
+        };
+
+        struct NeedGrp { uint8_t code = 0; int need = 0; };
+        NeedGrp needs[Peptidoform::kMaxMods]{};
+        int n_need = 0;
+        for (uint8_t m = 0; m < pf.n_mods && m < Peptidoform::kMaxMods; ++m) {
+            int g = -1;
+            for (int j = 0; j < n_need; ++j) if (needs[j].code == pf.mod_type[m]) { g = j; break; }
+            if (g < 0) { g = n_need++; needs[g].code = pf.mod_type[m]; needs[g].need = 1; }
+            else ++needs[g].need;
+        }
+        if (n_need == 1) {
+            const uint8_t code = needs[0].code;
+            const int K = needs[0].need;
+            const double dm = db_.var_mod_mass[code];
+            uint8_t elig[kMostResidues]{};
+            for (size_t i = 0; i < ns; ++i) if (stype[i] == code && spos[i] >= 0 && static_cast<size_t>(spos[i]) < n) elig[spos[i]] = 1;
+            const int kp1 = K + 1;
+            std::vector<double> dp(static_cast<size_t>((n + 1) * kp1), -1e18);
+            std::vector<uint8_t> take(static_cast<size_t>(n * kp1), 0);
+            dp[0] = 0.0;
+            for (size_t r = 0; r < n; ++r) {
+                for (int m = 0; m <= K; ++m) {
+                    const double cur = dp[r * static_cast<size_t>(kp1) + static_cast<size_t>(m)];
+                    if (cur < -1e17) continue;
+                    double sc0 = 0.0;
+                    if (r >= 1 && r + 1 < n) {
+                        const double bm = base_pref[r] + static_cast<double>(m) * dm;
+                        const double ym = total_m - bm + MASS_H2O;
+                        for (int fz = 1; fz <= max_fz; ++fz) {
+                            sc0 += probe_ion((bm + fz * MASS_PROTON) / fz) + probe_ion((ym + fz * MASS_PROTON) / fz);
+                        }
+                    }
+                    if (cur + sc0 > dp[(r + 1) * static_cast<size_t>(kp1) + static_cast<size_t>(m)]) {
+                        dp[(r + 1) * static_cast<size_t>(kp1) + static_cast<size_t>(m)] = cur + sc0;
+                        take[r * static_cast<size_t>(kp1) + static_cast<size_t>(m)] = 0;
+                    }
+                    if (elig[r] && m < K) {
+                        double sc1 = 0.0;
+                        if (r >= 1 && r + 1 < n) {
+                            const double bm = base_pref[r] + static_cast<double>(m + 1) * dm;
+                            const double ym = total_m - bm + MASS_H2O;
+                            for (int fz = 1; fz <= max_fz; ++fz) {
+                                sc1 += probe_ion((bm + fz * MASS_PROTON) / fz) + probe_ion((ym + fz * MASS_PROTON) / fz);
+                            }
+                        }
+                        if (cur + sc1 > dp[(r + 1) * static_cast<size_t>(kp1) + static_cast<size_t>(m + 1)]) {
+                            dp[(r + 1) * static_cast<size_t>(kp1) + static_cast<size_t>(m + 1)] = cur + sc1;
+                            take[r * static_cast<size_t>(kp1) + static_cast<size_t>(m + 1)] = 1;
+                        }
+                    }
+                }
+            }
+            if (dp[n * static_cast<size_t>(kp1) + static_cast<size_t>(K)] > -1e17) {
+                int m_cur = K, out_idx = K;
+                for (int r = static_cast<int>(n) - 1; r >= 0 && m_cur > 0; --r) {
+                    if (take[static_cast<size_t>(r) * static_cast<size_t>(kp1) + static_cast<size_t>(m_cur)]) {
+                        --out_idx;
+                        pf.mod_pos[out_idx] = static_cast<int8_t>(r);
+                        pf.mod_type[out_idx] = code;
+                        --m_cur;
+                    }
+                }
+            }
+        }
     }
 
     inline bool near(double at) const noexcept {
@@ -629,7 +758,8 @@ private:
     inline void visit_ions(std::string_view seq, int charge, const Visit& visit) const {
         const size_t n = seq.size();
         const uint8_t phospho = phospho_[n - 1];
-        for (int z = 1; z <= (charge >= 3 ? 2 : 1); ++z) {
+        const int max_fz = std::max(1, std::min(charge - 1, 4));
+        for (int z = 1; z <= max_fz; ++z) {
             const double inverse = 1.0 / static_cast<double>(z);
             for (size_t k = 1; k + 1 < n; ++k) {
                 visit((prefix_[k] + z * MASS_PROTON) * inverse, Ion::b, z);
@@ -662,18 +792,21 @@ private:
         // Surprise of a chance match, and the expected cost of an ion without peak.
         const size_t b = static_cast<size_t>(CleanPeaks::bin(at));
         double surprise = surprise_[b], penalty = penalty_[b];
+        double ion_chance = std::exp(-surprise);
         if (!constant_) {
             const double rate = window * peaks_.density[b];
             if (rate > 1e-8 && rate < 0.02 && at * ppm_ >= set_.fragment.da && at >= 10.0 && at < 4096.0) {
-                const double chance = rate * (1.0 - rate * (0.5 - rate * 0.16666666666666666));
+                ion_chance = rate * (1.0 - rate * (0.5 - rate * 0.16666666666666666));
                 surprise = log_rate_[b] - quick_log_mz(at) + rate * (0.5 + rate * 0.041666666666666664);
-                penalty = surprise * chance * peaks_.mean_weight[b];
+                penalty = surprise * ion_chance * peaks_.mean_weight[b];
             } else {
-                const double chance = peaks_.chance(static_cast<int>(b), half);
-                surprise = -std::log(chance);
-                penalty = surprise * chance * peaks_.mean_weight[b];
+                ion_chance = peaks_.chance(static_cast<int>(b), half);
+                surprise = -std::log(ion_chance);
+                penalty = surprise * ion_chance * peaks_.mean_weight[b];
             }
         }
+        if (ion == Ion::b) t.exp_b += ion_chance;
+        else if (ion == Ion::y) t.exp_y += ion_chance;
         ++t.n_theo;
         int& run = ion == Ion::b ? t.b_run : t.y_run;
         if (k < 0) {
@@ -693,7 +826,7 @@ private:
             t.mass_evidence += std::clamp(std::log(0.7978845608028654 * half / sigma) - 2.5 * std::log1p(0.25 * e * e), -2.5, 2.5);
         }
         if (ion == Ion::other) return;
-        if (charge == 2) { ++(ion == Ion::b ? t.n_b2 : t.n_y2); return; }
+        if (charge >= 2) { ++(ion == Ion::b ? t.n_b2 : t.n_y2); return; }
         ++(ion == Ion::b ? t.n_b : t.n_y);
         if (++run >= 2) ++(ion == Ion::b ? t.b_pairs : t.y_pairs);
         t.longest = std::max(t.longest, run);
@@ -741,8 +874,18 @@ inline void report(const SpectraRun& run, const DigestDB& db, SpectrumScorer& sc
         if (a.poisson_ll != b.poisson_ll) return a.poisson_ll > b.poisson_ll;
         const Peptidoform &p = form(a), &q = form(b);
         const std::string_view s = db.seq_view(p.seq_idx), t = db.seq_view(q.seq_idx);
-        const auto key = [](const ScoredCandidate& c, const Peptidoform& f, std::string_view text) {
-            return std::make_tuple(label_free_cand_hash(f, text, c.charge, c.iso_err), text, c.charge, c.iso_err, f.n_mods, f.mod_type[0], f.mod_pos[0], f.mod_type[1], f.mod_pos[1], f.neutral_mass, f.pair_id);
+        const auto mod_arr_t = [](const Peptidoform& f) {
+            std::array<uint8_t, Peptidoform::kMaxMods> a{};
+            for (int m = 0; m < Peptidoform::kMaxMods; ++m) a[static_cast<size_t>(m)] = f.mod_type[m];
+            return a;
+        };
+        const auto mod_arr_p = [](const Peptidoform& f) {
+            std::array<int8_t, Peptidoform::kMaxMods> a{};
+            for (int m = 0; m < Peptidoform::kMaxMods; ++m) a[static_cast<size_t>(m)] = f.mod_pos[m];
+            return a;
+        };
+        const auto key = [&](const ScoredCandidate& c, const Peptidoform& f, std::string_view text) {
+            return std::make_tuple(label_free_cand_hash(f, text, c.charge, c.iso_err), text, c.charge, c.iso_err, f.n_mods, mod_arr_t(f), mod_arr_p(f), f.neutral_mass, f.pair_id);
         };
         return key(a, p, s) < key(b, q, t);
     };
@@ -756,15 +899,21 @@ inline void report(const SpectraRun& run, const DigestDB& db, SpectrumScorer& sc
 
     for (size_t i = 0; i < scored.size() && static_cast<int>(out.size()) < top_k; ++i) {
         const ScoredCandidate& c = scored[i];
-        const Peptidoform& pf = form(c);
-        if (std::any_of(out.begin(), out.end(), [&](const PsmHit& h) { return h.seq_idx == pf.seq_idx; })) continue;
-        const auto next = std::find_if(scored.begin(), scored.end(), [&](const ScoredCandidate& o) { return form(o).seq_idx != pf.seq_idx; });
+        const Peptidoform pf = form(c);
+        if (std::any_of(out.begin(), out.end(), [&](const PsmHit& h) { return h.seq_idx == pf.seq_idx && h.decoy_rank == pf.decoy_rank; })) continue;
+        const auto next = std::find_if(scored.begin(), scored.end(), [&](const ScoredCandidate& o) {
+            const Peptidoform op = form(o);
+            return op.seq_idx != pf.seq_idx || op.decoy_rank != pf.decoy_rank;
+        });
         const ScoredCandidate other = next == scored.end() ? ScoredCandidate{} : *next;
         PsmHit h{};
         h.spec_idx = query.spec_idx;
         h.scan_num = run.scan_num[static_cast<size_t>(query.spec_idx)];
         h.pf_idx = c.pf_idx; h.pair_id = pf.pair_id; h.decoy_rank = pf.decoy_rank; h.orig_pep_id = pf.orig_pep_id; h.seq_idx = pf.seq_idx;
-        for (int m = 0; m < 2; ++m) { h.mod_pos[m] = pf.mod_pos[m]; h.mod_type[m] = pf.mod_type[m]; }
+        for (int m = 0; m < PsmHit::kMaxMods; ++m) {
+            h.mod_pos[m] = c.has_placed ? c.placed_pos[m] : pf.mod_pos[m];
+            h.mod_type[m] = c.has_placed ? c.placed_type[m] : pf.mod_type[m];
+        }
         h.n_mods = pf.n_mods; h.missed = pf.missed; h.semi = pf.semi; h.charge = c.charge; h.isotope_err = c.iso_err;
         h.rank = static_cast<uint8_t>(out.size());
         h.exp_mz = query.precursor_mz; h.calc_mass = pf.neutral_mass; h.pre_ppm = c.pre_ppm; h.pre_da = c.pre_da;

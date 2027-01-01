@@ -107,21 +107,39 @@ inline std::array<double, 3> averagine_envelope3(double neutral_mass) {
     return {p0 / norm, p1 / norm, p2 / norm};
 }
 
-// Modification encoding per peptidoform: mod_pos[i] in [0, len-1], mod_mass[i] in Da
-// For fast DDA/PTM enumeration, pack up to 2 variable mods per peptide (pos1, mass_code1, pos2, mass_code2).
+// Unified variable-length modification representation per peptidoform (up to kMaxMods = 8).
 struct Peptidoform {
+    static constexpr int kMaxMods = 8;
     int32_t seq_idx = 0;        // index into sequences vector
     int32_t pair_id = 0;        // target-decoy group id (target and its m decoys share pair_id!)
     int32_t decoy_rank = 0;     // 0 = target, 1..m = decoy index
     int32_t orig_pep_id = 0;    // index into unique I/L-normalized target peptide
-    int8_t  mod_pos[2] = {-1, -1};
-    uint8_t mod_type[2] = {0, 0}; // 0=none, 1=Ox(M), 2=Phospho(STY), 3=pAla(A)
+    int8_t  mod_pos[kMaxMods] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    uint8_t mod_type[kMaxMods] = {0, 0, 0, 0, 0, 0, 0, 0};
     uint8_t n_mods = 0;
     uint8_t missed = 0;
     uint8_t semi = 0;           // 1 = semi-enzymatic terminus (enzyme_code==1), 0 = canonical cleavage
+    uint8_t is_comp = 0;        // 1 = multiplicity-calibrated composition representative (N_iso > 64)
+    float   multiplicity_penalty = 0.0f; // 0.0 for enumerated isomers; ln(N_iso) when is_comp == 1
     double  neutral_mass = 0.0;
 };
-static_assert(sizeof(Peptidoform) == 32, "Peptidoform must stay 32 bytes");
+
+struct CustomVarSpec {
+    uint8_t code = 0;
+    int site = 0;
+    uint8_t res_mask[128]{};
+    double mass = 0.0;
+};
+
+struct ExtraModEntry {
+    uint8_t n_mods = 0;
+    uint8_t is_comp = 0;
+    uint8_t displaced_shift = 0;
+    uint8_t pad = 0;
+    int8_t  mod_pos[Peptidoform::kMaxMods] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    uint8_t mod_type[Peptidoform::kMaxMods] = {0, 0, 0, 0, 0, 0, 0, 0};
+    float   multiplicity_penalty = 0.0f;
+};
 
 // A modification code keeps its kind in the low six bits. The two high bits number the decoys that carry the same
 // modification at a displaced mass (0: the modification itself).
@@ -198,21 +216,60 @@ struct DigestFamily {
     uint8_t missed, semi;
 };
 
+// Compact 8-byte key per peptidoform: inline for n_mods <= 2 (is_comp == 0),
+// overflow sentinel mod_pos[0] == -2 indexing DigestDB::extra_mods for n_mods >= 3 or is_comp == 1.
 struct FormKey {
-    int32_t rank_slot;
+    int32_t rank_slot = 0;
     int8_t mod_pos[2] = {-1, -1};
     uint8_t mod_type[2] = {0, 0};
 
-    uint8_t count() const noexcept {
+    // mod_pos[0] >= -1 is inline (0..127 residue or -1 empty); mod_pos[0] <= -2 (raw bytes 0x80..0xFE)
+    // encodes a 31-bit extra_mods index up to 0x7F000000 (2.13 billion entries/shard) in the same 8 bytes.
+    inline bool is_extra() const noexcept { return mod_pos[0] <= -2; }
+    inline uint32_t extra_index() const noexcept {
+        return ((static_cast<uint32_t>(static_cast<uint8_t>(mod_pos[0])) - 0x80U) << 24)
+             | (static_cast<uint32_t>(static_cast<uint8_t>(mod_pos[1])) << 16)
+             | (static_cast<uint32_t>(mod_type[0]) << 8)
+             | static_cast<uint32_t>(mod_type[1]);
+    }
+    inline void set_extra(uint32_t idx) noexcept {
+        mod_pos[0] = static_cast<int8_t>(static_cast<uint8_t>(0x80U + (idx >> 24)));
+        mod_pos[1] = static_cast<int8_t>((idx >> 16) & 0xFFU);
+        mod_type[0] = static_cast<uint8_t>((idx >> 8) & 0xFFU);
+        mod_type[1] = static_cast<uint8_t>(idx & 0xFFU);
+    }
+    inline uint8_t inline_count() const noexcept {
         return static_cast<uint8_t>((mod_type[0] != 0) + (mod_type[1] != 0));
     }
 };
 static_assert(sizeof(FormKey) == 8);
 
-// Names the forms of a target and its decoys that have the same modifications: pair << 16 | kinds of the modifications.
+// Bijective 32-bit sorted-multiset signature of modification kinds (up to 8 mods x 4 bits = 32 bits).
+// Packed as `(pair_id << 32) | sig32` so `(form << 3) | z` fits in non-negative signed int64 for up to 268M pairs and z in 0..7!
+inline uint32_t mod_multiset_sig32(const uint8_t* mod_type, uint8_t n_mods) noexcept {
+    std::array<uint8_t, Peptidoform::kMaxMods> ks{};
+    const int n = std::min<int>(n_mods, Peptidoform::kMaxMods);
+    int k = 0;
+    for (int i = 0; i < n; ++i) {
+        const uint8_t mk = mod_kind(mod_type[i]);
+        if (mk != 0) ks[static_cast<size_t>(k++)] = std::min<uint8_t>(mk, 15);
+    }
+    for (int i = 1; i < k && i < Peptidoform::kMaxMods; ++i) {
+        const uint8_t v = ks[static_cast<size_t>(i)];
+        int j = i - 1;
+        while (j >= 0 && ks[static_cast<size_t>(j)] > v) {
+            ks[static_cast<size_t>(j + 1)] = ks[static_cast<size_t>(j)];
+            --j;
+        }
+        ks[static_cast<size_t>(j + 1)] = v;
+    }
+    uint32_t sig = 0;
+    for (int i = 0; i < k; ++i) sig = (sig << 4) | static_cast<uint32_t>(ks[static_cast<size_t>(i)] & 15U);
+    return sig;
+}
+
 inline int64_t form_signature(const Peptidoform& f) noexcept {
-    const int a = f.n_mods > 0 ? mod_kind(f.mod_type[0]) : 0, b = f.n_mods > 1 ? mod_kind(f.mod_type[1]) : 0;
-    return static_cast<int64_t>(f.pair_id) << 16 | std::min(a, b) << 8 | std::max(a, b);
+    return (static_cast<int64_t>(f.pair_id) << 32) | static_cast<int64_t>(mod_multiset_sig32(f.mod_type, f.n_mods));
 }
 
 struct DigestDB {
@@ -220,9 +277,10 @@ struct DigestDB {
     std::vector<DigestFamily> families;
     std::vector<uint8_t> family_is_prot_nterm;
     std::vector<FormKey> forms;
+    std::vector<ExtraModEntry> extra_mods;
     std::vector<double> sorted_masses;
     static constexpr int MASS_BIN_LO = 400;
-    static constexpr int MASS_BIN_HI = 6001;
+    static constexpr int MASS_BIN_HI = 10001;
     std::vector<int64_t> mass_bin_off;       // 1-Da prefix index into sorted_masses over [MASS_BIN_LO, MASS_BIN_HI]
     std::vector<std::string> protein_names;  // sorted canonical
     // Mapping orig_pep_id -> protein indices (CSR)
@@ -240,18 +298,60 @@ struct DigestDB {
         m[1] = MASS_OX_M; m[2] = MASS_PHOSPHO; m[3] = MASS_PHOSPHO;
         return m;
     }();
+    std::array<uint8_t, 256> var_mod_site{};  // 0=residue, 1=pep_nterm, 2=pep_cterm, 3=prot_nterm, 4=prot_cterm
     bool has_neg_mod = false;
+    bool has_var_ox_m = false;
+    bool has_var_phos = false;
+    bool has_var_pala = false;
+    std::vector<CustomVarSpec> active_cvar;
 
     inline size_t n_sequences() const noexcept {
         return families.size() * static_cast<size_t>(1 + n_decoys_per_target);
     }
 
-    // rank_slot is family * (1 + decoy count) + competition rank.
-    // A displaced modification carries the rank in its high bits, but
-    // takes its sequence from the target. Ordinary custom modifications
-    // may use those bits as part of the modification code itself.
+    inline uint64_t nterm_mod_mask() const noexcept {
+        uint64_t mask = 0;
+        for (int c = 1; c < 64; ++c) {
+            if (var_mod_site[static_cast<size_t>(c)] == 1 || var_mod_site[static_cast<size_t>(c)] == 3)
+                mask |= (1ULL << c);
+        }
+        return mask;
+    }
+
+    inline size_t collect_mod_sites(std::string_view s, bool is_prot_nterm, int8_t* spos, uint8_t* stype, uint8_t* ssite) const noexcept {
+        size_t ns = 0;
+        const size_t slen = std::min<size_t>(s.size(), 120);
+        for (const auto& cv : active_cvar) {
+            if ((cv.site == 1 || (cv.site == 3 && is_prot_nterm)) && slen > 0 && ns < 256) {
+                if (cv.res_mask[static_cast<unsigned char>(s[0])] || cv.res_mask[0]) {
+                    spos[ns] = 0; stype[ns] = cv.code; ssite[ns] = static_cast<uint8_t>(cv.site); ++ns;
+                }
+            } else if (cv.site == 2 && slen > 0 && ns < 256) {
+                if (cv.res_mask[static_cast<unsigned char>(s[slen - 1])] || cv.res_mask[0]) {
+                    spos[ns] = static_cast<int8_t>(slen - 1); stype[ns] = cv.code; ssite[ns] = 2; ++ns;
+                }
+            }
+        }
+        for (size_t i = 0; i < slen && ns < 256; ++i) {
+            unsigned char c = static_cast<unsigned char>(s[i]);
+            if (has_var_ox_m && c == 'M' && ns < 256) { spos[ns] = static_cast<int8_t>(i); stype[ns] = 1; ssite[ns] = 0; ++ns; }
+            if (has_var_phos && (c == 'S' || c == 'T' || c == 'Y') && ns < 256) { spos[ns] = static_cast<int8_t>(i); stype[ns] = 2; ssite[ns] = 0; ++ns; }
+            if (has_var_pala && c == 'A' && ns < 256) { spos[ns] = static_cast<int8_t>(i); stype[ns] = 3; ssite[ns] = 0; ++ns; }
+            for (const auto& cv : active_cvar) {
+                if (cv.site == 0 && c < 128 && cv.res_mask[c] && ns < 256) {
+                    spos[ns] = static_cast<int8_t>(i); stype[ns] = cv.code; ssite[ns] = 0; ++ns;
+                }
+            }
+        }
+        return ns;
+    }
+
     inline int32_t sequence(const FormKey& form) const noexcept {
-        return form.rank_slot - (displaced ? form.mod_type[0] >> 6 : 0);
+        if (form.is_extra()) {
+            const auto& em = extra_mods[form.extra_index()];
+            return form.rank_slot - (displaced ? static_cast<int32_t>(em.displaced_shift) : 0);
+        }
+        return form.rank_slot - (displaced ? (form.mod_type[0] >> 6) : 0);
     }
 
     inline Peptidoform peptidoform(size_t i) const noexcept {
@@ -263,10 +363,21 @@ struct DigestDB {
         pf.pair_id = pair;
         pf.decoy_rank = key.rank_slot % (1 + n_decoys_per_target);
         pf.orig_pep_id = family.original;
-        pf.n_mods = key.count();
-        for (int j = 0; j < 2; ++j) {
-            pf.mod_pos[j] = key.mod_pos[j];
-            pf.mod_type[j] = key.mod_type[j];
+        if (key.is_extra()) {
+            const auto& em = extra_mods[key.extra_index()];
+            pf.n_mods = em.n_mods;
+            pf.is_comp = em.is_comp;
+            pf.multiplicity_penalty = em.multiplicity_penalty;
+            for (int j = 0; j < Peptidoform::kMaxMods; ++j) {
+                pf.mod_pos[j] = em.mod_pos[j];
+                pf.mod_type[j] = em.mod_type[j];
+            }
+        } else {
+            pf.n_mods = key.inline_count();
+            for (int j = 0; j < 2; ++j) {
+                pf.mod_pos[j] = key.mod_pos[j];
+                pf.mod_type[j] = key.mod_type[j];
+            }
         }
         pf.missed = family.missed;
         pf.semi = family.semi;
@@ -714,7 +825,9 @@ inline DigestDB build_digest_db(
             }
         }
     }
-    struct CustomVarSpec { uint8_t code; int site; uint8_t res_mask[128]; double mass; };
+    db.has_var_ox_m = var_ox_m;
+    db.has_var_phos = var_phospho_sty;
+    db.has_var_pala = var_pala;
     std::vector<CustomVarSpec> cvar;
     cvar.reserve(custom_var_mods.size());
     for (size_t i = 0; i < custom_var_mods.size() && i < 250; ++i) {
@@ -728,15 +841,18 @@ inline DigestDB build_digest_db(
             if (c < 128) sp.res_mask[c] = 1;
         }
         db.var_mod_mass[sp.code] = sp.mass;
+        db.var_mod_site[sp.code] = static_cast<uint8_t>(sp.site);
         if (sp.mass < 0.0) db.has_neg_mod = true;
         cvar.push_back(sp);
     }
+    db.active_cvar = cvar;
     if (displaced_decoys) {
         if (n_decoys_per_target > kModCopies || cvar.size() + 4 > kModKind) throw std::invalid_argument("build_digest_db: too many decoys or modifications for displaced decoys");
         for (int k = 1; k <= kModCopies; ++k) {
             for (uint8_t code = 1; code < 4 + cvar.size(); ++code) {
                 const double mass = db.var_mod_mass[code] + kDisplacement[static_cast<size_t>(k - 1)];
                 db.var_mod_mass[displaced_code(code, k)] = mass;
+                db.var_mod_site[displaced_code(code, k)] = db.var_mod_site[code];
                 if (mass < 0.0) db.has_neg_mod = true;
             }
         }
@@ -1109,60 +1225,146 @@ inline DigestDB build_digest_db(
     std::vector<uint32_t> pf_counts(static_cast<size_t>(n_u), 0);
     std::vector<double> base_masses(static_cast<size_t>(n_u), 0.0);
 
-    auto collect_sites = [&](std::string_view s, bool is_prot_nterm, int8_t* spos, uint8_t* stype) -> size_t {
-        size_t ns = 0;
-        const size_t slen = std::min<size_t>(s.size(), 120);
-        for (const auto& cv : cvar) {
-            if ((cv.site == 1 || (cv.site == 3 && is_prot_nterm)) && slen > 0 && ns < 256) {
-                if (cv.res_mask[static_cast<unsigned char>(s[0])] || cv.res_mask[0]) {
-                    spos[ns] = 0; stype[ns] = cv.code; ++ns;
-                }
-            } else if (cv.site == 2 && slen > 0 && ns < 256) {
-                if (cv.res_mask[static_cast<unsigned char>(s[slen - 1])] || cv.res_mask[0]) {
-                    spos[ns] = static_cast<int8_t>(slen - 1); stype[ns] = cv.code; ++ns;
-                }
-            }
-        }
-        for (size_t i = 0; i < slen && ns < 256; ++i) {
-            unsigned char c = static_cast<unsigned char>(s[i]);
-            if (var_ox_m && c == 'M' && ns < 256) { spos[ns] = static_cast<int8_t>(i); stype[ns] = 1; ++ns; }
-            if (var_phospho_sty && (c == 'S' || c == 'T' || c == 'Y') && ns < 256) { spos[ns] = static_cast<int8_t>(i); stype[ns] = 2; ++ns; }
-            if (var_pala && c == 'A' && ns < 256) { spos[ns] = static_cast<int8_t>(i); stype[ns] = 3; ++ns; }
-            for (const auto& cv : cvar) {
-                if (cv.site == 0 && c < 128 && cv.res_mask[c] && ns < 256) {
-                    spos[ns] = static_cast<int8_t>(i); stype[ns] = cv.code; ++ns;
-                }
-            }
-        }
-        return ns;
+    const int max_vm = std::clamp(max_var_mods, 0, Peptidoform::kMaxMods);
+    static constexpr double kMaxEnumIsomers = 64.0;
+    auto binom_d = [](int n, int k) noexcept -> double {
+        if (k < 0 || k > n) return 0.0;
+        if (k == 0 || k == n) return 1.0;
+        if (k > n - k) k = n - k;
+        double r = 1.0;
+        for (int i = 1; i <= k; ++i) r = r * static_cast<double>(n - k + i) / static_cast<double>(i);
+        return r;
     };
 
-    // A modified form can be wrong in two ways: something else was matched, or the peptide is there but not its
-    // modification, and the form lives on the fragments of the unmodified peptide. The first is what a decoy with a
-    // shuffled sequence shows. With `displaced_decoys` each decoy also has the forms of the second: the sequence and the sites
-    // of the target, and the modification at a mass that no modification has. The better of the two competes.
-    // `displaced`: number of the decoy whose displaced forms are meant (0: all forms of the sequence itself).
-    auto count_forms = [&](std::string_view s, bool is_prot_nterm, double base_m, int displaced) -> uint32_t {
-        if (base_m < 400.0 || base_m > 6000.0) return 0;
-        uint32_t cnt = displaced > 0 ? 0 : 1;
-        if (!has_var) return cnt;
+    auto visit_mod_forms = [&](std::string_view s, bool is_prot_nterm, double base_m, int shift, auto&& sink) {
+        if (!has_var || max_vm <= 0) return;
         int8_t spos[256];
         uint8_t stype[256];
-        size_t ns = collect_sites(s, is_prot_nterm, spos, stype);
-        if (displaced > 0) for (size_t i = 0; i < ns; ++i) stype[i] = displaced_code(stype[i], displaced);
+        uint8_t ssite[256];
+        const size_t ns = db.collect_mod_sites(s, is_prot_nterm, spos, stype, ssite);
+        if (ns == 0) return;
+        if (shift > 0) for (size_t i = 0; i < ns; ++i) stype[i] = displaced_code(stype[i], shift);
+
+        struct SiteGrp {
+            uint8_t code = 0;
+            uint8_t site_cls = 0;
+            double dm = 0.0;
+            int cnt = 0;
+            int8_t pos[128];
+            uint16_t sidx[128];
+        };
+        SiteGrp grps[24];
+        int ng = 0;
         for (size_t i = 0; i < ns; ++i) {
-            double m1 = base_m + db.var_mod_mass[stype[i]];
-            if (m1 >= 400.0 && m1 <= 6000.0) ++cnt;
-        }
-        if (max_var_mods >= 2 && ns <= 12) {
-            for (size_t i = 0; i < ns; ++i) {
-                double m1 = base_m + db.var_mod_mass[stype[i]];
-                for (size_t j = i + 1; j < ns; ++j) {
-                    double m2 = m1 + db.var_mod_mass[stype[j]];
-                    if (m2 >= 400.0 && m2 <= 6000.0) ++cnt;
-                }
+            const uint8_t cls = (ssite[i] == 1 || ssite[i] == 3) ? 1 : (ssite[i] == 2 ? 2 : 0);
+            int g = -1;
+            for (int j = 0; j < ng; ++j) {
+                if (grps[j].code == stype[i] && grps[j].site_cls == cls) { g = j; break; }
+            }
+            if (g < 0) {
+                if (ng >= 24) continue;
+                g = ng++;
+                grps[g].code = stype[i];
+                grps[g].site_cls = cls;
+                grps[g].dm = db.var_mod_mass[stype[i]];
+                grps[g].cnt = 0;
+            }
+            if (grps[g].cnt < 128) {
+                grps[g].pos[grps[g].cnt] = spos[i];
+                grps[g].sidx[grps[g].cnt] = static_cast<uint16_t>(i);
+                ++grps[g].cnt;
             }
         }
+
+        int comp[24]{};
+        int8_t cur_pos[Peptidoform::kMaxMods]{};
+        uint8_t cur_typ[Peptidoform::kMaxMods]{};
+        uint8_t cur_cls[Peptidoform::kMaxMods]{};
+        uint16_t cur_ord[Peptidoform::kMaxMods]{};
+
+        auto enum_iso = [&](auto&& self, int g, int start_i, int rem_g, int depth, double mass) -> void {
+            if (g == ng) {
+                int8_t op[Peptidoform::kMaxMods]{};
+                uint8_t ot[Peptidoform::kMaxMods]{};
+                uint16_t oo[Peptidoform::kMaxMods]{};
+                for (int i = 0; i < depth; ++i) { op[i] = cur_pos[i]; ot[i] = cur_typ[i]; oo[i] = cur_ord[i]; }
+                for (int i = 1; i < depth; ++i) {
+                    int j = i;
+                    while (j > 0 && oo[j] < oo[j - 1]) {
+                        std::swap(op[j], op[j - 1]); std::swap(ot[j], ot[j - 1]); std::swap(oo[j], oo[j - 1]);
+                        --j;
+                    }
+                }
+                sink(static_cast<uint8_t>(depth), op, ot, mass, static_cast<uint8_t>(0), 0.0f);
+                return;
+            }
+            if (rem_g == 0) {
+                self(self, g + 1, 0, (g + 1 < ng) ? comp[g + 1] : 0, depth, mass);
+                return;
+            }
+            const auto& gr = grps[g];
+            for (int i = start_i; i <= gr.cnt - rem_g; ++i) {
+                const int8_t p = gr.pos[i];
+                bool clash = false;
+                for (int d = 0; d < depth; ++d) {
+                    if (cur_pos[d] == p && ((gr.site_cls == 0 && cur_cls[d] == 0) || (gr.site_cls != 0 && cur_cls[d] == gr.site_cls))) {
+                        clash = true; break;
+                    }
+                }
+                if (clash) continue;
+                cur_pos[depth] = p; cur_typ[depth] = gr.code; cur_cls[depth] = gr.site_cls; cur_ord[depth] = gr.sidx[i];
+                self(self, g, i + 1, rem_g - 1, depth + 1, mass);
+            }
+        };
+
+        auto enum_comp = [&](auto&& self, int g, int used_k, double mass, double n_iso) -> void {
+            if (g == ng) {
+                if (used_k == 0 || mass < 400.0 || mass > 10000.0) return;
+                if (n_iso <= kMaxEnumIsomers) {
+                    enum_iso(enum_iso, 0, 0, ng > 0 ? comp[0] : 0, 0, mass);
+                } else {
+                    int8_t op[Peptidoform::kMaxMods]{};
+                    uint8_t ot[Peptidoform::kMaxMods]{};
+                    int d = 0;
+                    for (int gi = 0; gi < ng; ++gi) {
+                        const int cg = comp[gi];
+                        const auto& gr = grps[gi];
+                        for (int j = 0; j < cg && d < Peptidoform::kMaxMods; ++j) {
+                            const int idx = std::min(gr.cnt - 1, ((2 * j + 1) * gr.cnt) / (2 * cg));
+                            op[d] = gr.pos[idx];
+                            ot[d] = gr.code;
+                            ++d;
+                        }
+                    }
+                    for (int i = 1; i < d; ++i) {
+                        int j = i;
+                        while (j > 0 && (op[j] < op[j - 1] || (op[j] == op[j - 1] && ot[j] < ot[j - 1]))) {
+                            std::swap(op[j], op[j - 1]); std::swap(ot[j], ot[j - 1]); --j;
+                        }
+                    }
+                    const float pen = static_cast<float>(std::log(std::max(1.0, n_iso)));
+                    sink(static_cast<uint8_t>(d), op, ot, mass, static_cast<uint8_t>(1), pen);
+                }
+                return;
+            }
+            const int lim = std::min(grps[g].cnt, max_vm - used_k);
+            const int lim_c = (grps[g].site_cls != 0) ? std::min(lim, 1) : lim;
+            for (int c = 0; c <= lim_c; ++c) {
+                comp[g] = c;
+                const double ways = binom_d(grps[g].cnt, c);
+                self(self, g + 1, used_k + c, mass + static_cast<double>(c) * grps[g].dm, n_iso * ways);
+            }
+            comp[g] = 0;
+        };
+        enum_comp(enum_comp, 0, 0, base_m, 1.0);
+    };
+
+    auto count_forms = [&](std::string_view s, bool is_prot_nterm, double base_m, int displaced) -> uint32_t {
+        if (base_m < 400.0 || base_m > 10000.0) return 0;
+        uint32_t cnt = displaced > 0 ? 0 : 1;
+        visit_mod_forms(s, is_prot_nterm, base_m, displaced, [&](uint8_t, const int8_t*, const uint8_t*, double, uint8_t, float) {
+            ++cnt;
+        });
         return cnt;
     };
 
@@ -1246,40 +1448,70 @@ inline DigestDB build_digest_db(
         double neutral_mass;
         FormKey key;
     };
-    // Without variable sites or displaced decoys all members occupy one consecutive run in the
-    // sorted index: mass is shared and the secondary key is sequence id.
     const size_t repeat = (has_var || displaced_decoys) ? 1 : group_sz;
     const size_t n_sort = cur_pf / repeat;
     std::vector<Entry> entries(n_sort);
-    auto emit_into = [&](int32_t slot, std::string_view s, bool is_prot_nterm, double base_m, int shift, size_t& wp) {
-        if (base_m < 400.0 || base_m > 6000.0) return;
-        Entry pf{base_m, FormKey{slot}};
-        if (shift == 0) entries[wp++] = pf;
-        if (!has_var) return;
-        int8_t spos[256];
-        uint8_t stype[256];
-        const size_t ns = collect_sites(s, is_prot_nterm, spos, stype);
-        if (shift) for (size_t i = 0; i < ns; ++i) stype[i] = displaced_code(stype[i], shift);
-        for (size_t i = 0; i < ns; ++i) {
-            Entry p1 = pf;
-            p1.key.mod_pos[0] = spos[i];
-            p1.key.mod_type[0] = stype[i];
-            p1.neutral_mass = base_m + db.var_mod_mass[stype[i]];
-            if (p1.neutral_mass >= 400.0 && p1.neutral_mass <= 6000.0) entries[wp++] = p1;
-        }
-        if (max_var_mods >= 2 && ns <= 12) {
-            for (size_t i = 0; i < ns; ++i) {
-                for (size_t j = i + 1; j < ns; ++j) {
-                    Entry p2 = pf;
-                    p2.key.mod_pos[0] = spos[i];
-                    p2.key.mod_type[0] = stype[i];
-                    p2.key.mod_pos[1] = spos[j];
-                    p2.key.mod_type[1] = stype[j];
-                    p2.neutral_mass = base_m + db.var_mod_mass[stype[i]] + db.var_mod_mass[stype[j]];
-                    if (p2.neutral_mass >= 400.0 && p2.neutral_mass <= 6000.0) entries[wp++] = p2;
+
+    std::vector<uint32_t> extra_pair_cnt(static_cast<size_t>(db.n_pairs), 0);
+    if (has_var) {
+#ifdef _OPENMP
+        #pragma omp parallel for num_threads(nt) schedule(static)
+#endif
+        for (int32_t pid = 0; pid < db.n_pairs; ++pid) {
+            const size_t i = static_cast<size_t>(pid);
+            const auto& f = db.families[i];
+            const double base = base_masses[static_cast<size_t>(f.original)];
+            if (base < 400.0 || base > 10000.0) continue;
+            const bool pnt = (db.family_is_prot_nterm[i] != 0);
+            uint32_t ec = 0;
+            for (size_t j = 0; j < group_sz; j += repeat) {
+                int32_t seq_idx = static_cast<int32_t>(i * group_sz + j);
+                visit_mod_forms(db.seq_view(seq_idx), pnt, base, 0, [&](uint8_t k, const int8_t*, const uint8_t*, double, uint8_t ic, float) {
+                    if (k > 2 || ic != 0) ++ec;
+                });
+                if (displaced_decoys && j != 0) {
+                    visit_mod_forms(db.seq_view(static_cast<int32_t>(i * group_sz)), pnt, base, static_cast<int>(j), [&](uint8_t k, const int8_t*, const uint8_t*, double, uint8_t ic, float) {
+                        if (k > 2 || ic != 0) ++ec;
+                    });
                 }
             }
+            extra_pair_cnt[i] = ec;
         }
+    }
+    std::vector<uint32_t> extra_pair_off(static_cast<size_t>(db.n_pairs) + 1, 0);
+    for (int32_t pid = 0; pid < db.n_pairs; ++pid) {
+        const uint64_t nxt = static_cast<uint64_t>(extra_pair_off[static_cast<size_t>(pid)]) + extra_pair_cnt[static_cast<size_t>(pid)];
+        if (nxt >= 0x7F000000ULL) throw std::overflow_error("extra_mods exceeds 31-bit index; use more shards");
+        extra_pair_off[static_cast<size_t>(pid + 1)] = static_cast<uint32_t>(nxt);
+    }
+    db.extra_mods.resize(extra_pair_off.back());
+    std::vector<uint32_t>().swap(extra_pair_cnt);
+
+    auto emit_into = [&](int32_t slot, std::string_view s, bool is_prot_nterm, double base_m, int shift, size_t& wp, uint32_t& ep) {
+        if (base_m < 400.0 || base_m > 10000.0) return;
+        Entry pf{base_m, FormKey{slot}};
+        if (shift == 0) entries[wp++] = pf;
+        visit_mod_forms(s, is_prot_nterm, base_m, shift, [&](uint8_t k, const int8_t* pos, const uint8_t* typ, double mass, uint8_t ic, float pen) {
+            Entry e = pf;
+            e.neutral_mass = mass;
+            if (k <= 2 && ic == 0) {
+                e.key.mod_pos[0] = (k >= 1) ? pos[0] : -1;
+                e.key.mod_type[0] = (k >= 1) ? typ[0] : 0;
+                e.key.mod_pos[1] = (k >= 2) ? pos[1] : -1;
+                e.key.mod_type[1] = (k >= 2) ? typ[1] : 0;
+            } else {
+                const uint32_t idx = ep++;
+                ExtraModEntry em{};
+                em.n_mods = k;
+                em.is_comp = ic;
+                em.displaced_shift = static_cast<uint8_t>(shift);
+                em.multiplicity_penalty = pen;
+                for (uint8_t j = 0; j < k; ++j) { em.mod_pos[j] = pos[j]; em.mod_type[j] = typ[j]; }
+                db.extra_mods[idx] = em;
+                e.key.set_extra(idx);
+            }
+            entries[wp++] = e;
+        });
     };
 
 #ifdef _OPENMP
@@ -1290,31 +1522,36 @@ inline DigestDB build_digest_db(
         const auto& f = db.families[i];
         const double base = base_masses[static_cast<size_t>(f.original)];
         size_t wp = pf_offs[i] / repeat;
+        uint32_t ep = extra_pair_off[i];
         const bool pnt = (db.family_is_prot_nterm[i] != 0);
         for (size_t j = 0; j < group_sz; j += repeat) {
             int32_t seq_idx = static_cast<int32_t>(i * group_sz + j);
-            emit_into(seq_idx, db.seq_view(seq_idx), pnt, base, 0, wp);
+            emit_into(seq_idx, db.seq_view(seq_idx), pnt, base, 0, wp, ep);
             if (displaced_decoys && j != 0)
-                emit_into(seq_idx, db.seq_view(static_cast<int32_t>(i * group_sz)), pnt, base, static_cast<int>(j), wp);
+                emit_into(seq_idx, db.seq_view(static_cast<int32_t>(i * group_sz)), pnt, base, static_cast<int>(j), wp, ep);
         }
     }
     std::vector<size_t>().swap(pf_offs);
+    std::vector<uint32_t>().swap(extra_pair_off);
     std::vector<double>().swap(base_masses);
 
-    // Competition slot orders pairs first, then ranks within a pair, exactly as
-    // the expanded representation does.
-    auto pf_cmp = [](const Entry& a, const Entry& b) {
+    auto pf_cmp = [&](const Entry& a, const Entry& b) {
         if (a.neutral_mass != b.neutral_mass) return a.neutral_mass < b.neutral_mass;
         if (a.key.rank_slot != b.key.rank_slot) return a.key.rank_slot < b.key.rank_slot;
-        if (a.key.count() != b.key.count()) return a.key.count() < b.key.count();
-        if (a.key.mod_pos[0] != b.key.mod_pos[0]) return a.key.mod_pos[0] < b.key.mod_pos[0];
-        if (a.key.mod_pos[1] != b.key.mod_pos[1]) return a.key.mod_pos[1] < b.key.mod_pos[1];
-        if (a.key.mod_type[0] != b.key.mod_type[0]) return a.key.mod_type[0] < b.key.mod_type[0];
-        return a.key.mod_type[1] < b.key.mod_type[1];
+        const uint8_t ca = a.key.is_extra() ? db.extra_mods[a.key.extra_index()].n_mods : a.key.inline_count();
+        const uint8_t cb = b.key.is_extra() ? db.extra_mods[b.key.extra_index()].n_mods : b.key.inline_count();
+        if (ca != cb) return ca < cb;
+        const int8_t* pa = a.key.is_extra() ? db.extra_mods[a.key.extra_index()].mod_pos : a.key.mod_pos;
+        const int8_t* pb = b.key.is_extra() ? db.extra_mods[b.key.extra_index()].mod_pos : b.key.mod_pos;
+        const uint8_t* ta = a.key.is_extra() ? db.extra_mods[a.key.extra_index()].mod_type : a.key.mod_type;
+        const uint8_t* tb = b.key.is_extra() ? db.extra_mods[b.key.extra_index()].mod_type : b.key.mod_type;
+        for (uint8_t m = 0; m < ca; ++m) if (pa[m] != pb[m]) return pa[m] < pb[m];
+        for (uint8_t m = 0; m < ca; ++m) if (ta[m] != tb[m]) return ta[m] < tb[m];
+        return false;
     };
     constexpr int N_MB = 512;
     auto mass_bin = [](double m) -> int {
-        int b = static_cast<int>((m - 400.0) * (static_cast<double>(N_MB) / 5601.0));
+        int b = static_cast<int>((m - 400.0) * (static_cast<double>(N_MB) / 9601.0));
         if (b < 0) return 0;
         if (b >= N_MB) return N_MB - 1;
         return b;

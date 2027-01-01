@@ -41,7 +41,7 @@ constexpr int kMaxLen = 128;              // >= spectrum_model::kMaxLength (127)
 constexpr int kBondGlobal = 8;
 constexpr int kBondIn = 4 * kDim + kBondGlobal;   // 264
 constexpr int kBondHid = 64;
-constexpr int kSlots = spec_net::kSlots;          // 8
+constexpr int kSlots = spec_net::kSlots;          // 16 (fz = 1..4)
 constexpr int kBatch = 128;
 constexpr int kChunks = 16;
 
@@ -1147,6 +1147,7 @@ inline void init_spec_attn_params(std::vector<float>& params, uint64_t seed_offs
     std::fill_n(params.data() + kLay.o_lnfg, kDim, 1.0f);
     init_range(kLay.o_wh, kBondIn * kBondHid, std::sqrt(2.0f / static_cast<float>(kBondIn)), 0x490000ULL);
     init_range(kLay.o_wob, kBondHid * kSlots, 0.02f, 0x4A0000ULL);
+    for (int h = 0; h < kBondHid; ++h) for (int s = 8; s < kSlots; ++s) params[static_cast<size_t>(kLay.o_wob + h * kSlots + s)] = 0.0f;
 }
 
 // Total-order NaN-safe canonical sample comparator for deterministic row-order invariance.

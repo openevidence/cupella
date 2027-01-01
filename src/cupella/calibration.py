@@ -410,9 +410,9 @@ class RtPart:
 
     def times(
         self, seq_features: np.ndarray, ends: np.ndarray, inverse: np.ndarray, others: np.ndarray, n_threads: int,
-        sequences: list[str] | None = None,
+        sequences: list[str] | None = None, mod_pos: np.ndarray | None = None, mod_type: np.ndarray | None = None,
     ) -> np.ndarray:
-        """`seq_features`, `ends`, and `sequences` belong to unique sequences, `inverse` and `others` to the rows."""
+        """`seq_features`, `ends`, and `sequences` belong to unique sequences; `inverse`, `others`, `mod_pos`, `mod_type` to rows."""
         ridge = self.ridge(seq_features, inverse, others, n_threads)
         base = self.curve.predict(ridge) if self.curve.valid else ridge
         use_trees = self.trees is not None and self.trees.n_trees > 0 and self.conv_alpha < 1.0
@@ -421,7 +421,6 @@ class RtPart:
             return base
         out = base.copy()
         used, place = np.unique(inverse, return_inverse=True)
-        # Rows of the same sequence go into the same block, where the network reads the sequence once.
         by_sequence = np.argsort(place, kind="stable")
         per_sequence = sequence_columns(seq_features, ends, used)
         for a in range(0, ridge.size, _RT_BLOCK):
@@ -432,9 +431,21 @@ class RtPart:
                 out[part] = pt
             else:
                 assert sequences is not None
-                u_idx, sub_inv = np.unique(place[part], return_inverse=True)
-                u_seqs = [sequences[i] for i in used[u_idx].tolist()]
-                pc = self.conv.predict_indexed(u_seqs, np.ascontiguousarray(sub_inv, dtype=np.int64), cols, base[part], n_threads)
+                if mod_pos is not None and mod_type is not None:
+                    mp_p = np.ascontiguousarray(mod_pos[part], dtype=np.int16)
+                    mt_p = np.ascontiguousarray(mod_type[part], dtype=np.uint8)
+                    key_mat = np.column_stack([place[part].astype(np.int64), mp_p.astype(np.int64), mt_p.astype(np.int64)])
+                    _, first_idx, sub_inv = np.unique(key_mat, axis=0, return_index=True, return_inverse=True)
+                    u_seqs = [sequences[i] for i in used[place[part][first_idx]].tolist()]
+                    pc = self.conv.predict_indexed(
+                        u_seqs, np.ascontiguousarray(sub_inv, dtype=np.int64), cols, base[part], n_threads,
+                        mod_pos=np.ascontiguousarray(mp_p[first_idx], dtype=np.int16),
+                        mod_type=np.ascontiguousarray(mt_p[first_idx], dtype=np.uint8),
+                    )
+                else:
+                    u_idx, sub_inv = np.unique(place[part], return_inverse=True)
+                    u_seqs = [sequences[i] for i in used[u_idx].tolist()]
+                    pc = self.conv.predict_indexed(u_seqs, np.ascontiguousarray(sub_inv, dtype=np.int64), cols, base[part], n_threads)
                 out[part] = (1.0 - self.conv_alpha) * pt + self.conv_alpha * pc
         return out
 
@@ -467,7 +478,7 @@ class OofRtModel:
     def predict(
         self, seq_features: np.ndarray | None, ends: np.ndarray | None, seq_inv: np.ndarray, irts: np.ndarray, n_ox_m: np.ndarray, n_phospho: np.ndarray,
         charge: np.ndarray, folds: np.ndarray, n_threads: int = 1, sequences: list[str] | None = None,
-        extra_mods: np.ndarray | None = None,
+        extra_mods: np.ndarray | None = None, mod_pos: np.ndarray | None = None, mod_type: np.ndarray | None = None,
     ) -> np.ndarray:
         """Retention times of further peptides, each from the part that never saw its family."""
         out = np.full(irts.size, self.centre, dtype=np.float64)
@@ -488,14 +499,15 @@ class OofRtModel:
                 out[m] = part.curve.predict(irts[m])
                 continue
             assert seq_features is not None and ends is not None
-            out[m] = part.times(seq_features, ends, seq_inv[m], others[m], n_threads, sequences=sequences)
+            out[m] = part.times(seq_features, ends, seq_inv[m], others[m], n_threads, sequences=sequences, mod_pos=(None if mod_pos is None else mod_pos[m]), mod_type=(None if mod_type is None else mod_type[m]))
         return out
 
 
 def fit_rt_model(
     sequences: list[str], inverse: np.ndarray, rts: np.ndarray, irts: np.ndarray, n_ox_m: np.ndarray, n_phospho: np.ndarray, charge: np.ndarray,
     folds: np.ndarray, anchors: list[np.ndarray], rt_min: float, rt_max: float, n_threads: int = 1,
-    extra_mods: np.ndarray | None = None,
+    extra_mods: np.ndarray | None = None, mod_pos: np.ndarray | None = None, mod_type: np.ndarray | None = None,
+    nterm_mod_mask: int | None = None,
 ) -> tuple[np.ndarray, OofRtModel]:
     """Retention times of all rows from models that never saw their peptide family, and the models.
 
@@ -560,19 +572,19 @@ def fit_rt_model(
         held_tr = held[inverse[rows]].astype(np.uint8)
         part.trees = ext.boost_regression(cols_tr, time, start, held_tr, delta, n_threads)
         row_seqs = [sequences[i] for i in inverse[rows].tolist()]
-        mod_p = np.full((rows.size, 2), -1, dtype=np.int16)
-        mod_t = np.zeros((rows.size, 2), dtype=np.uint8)
-        conv = ext.fit_rt_conv(row_seqs, cols_tr, time, start, held_tr, mod_p, mod_t, _RT_CONV_EPOCHS, n_threads)
+        mod_p = np.ascontiguousarray(mod_pos[rows], dtype=np.int16) if mod_pos is not None else np.full((rows.size, 2), -1, dtype=np.int16)
+        mod_t = np.ascontiguousarray(mod_type[rows], dtype=np.uint8) if mod_type is not None else np.zeros((rows.size, 2), dtype=np.uint8)
+        conv = ext.fit_rt_conv(row_seqs, cols_tr, time, start, held_tr, mod_p, mod_t, _RT_CONV_EPOCHS, n_threads, nterm_mod_mask)
         if conv.valid:
             va = np.flatnonzero(held_tr != 0)
             pt_va = part.trees.predict(cols_tr[va], start[va], n_threads) if part.trees.n_trees > 0 else start[va]
-            pc_va = conv.predict([row_seqs[i] for i in va.tolist()], cols_tr[va], start[va], None, None, n_threads)
+            pc_va = conv.predict([row_seqs[i] for i in va.tolist()], cols_tr[va], start[va], mod_p[va], mod_t[va], n_threads)
             alpha = _optimal_l1_blend(time[va], pt_va, pc_va)
             if alpha > 0.0:
                 part.conv = conv
                 part.conv_alpha = alpha
         model.parts[f] = part
-    predicted = model.predict(features, ends, inverse, irts, n_ox_m, n_phospho, charge, folds, n_threads, sequences=sequences, extra_mods=em_arr)
+    predicted = model.predict(features, ends, inverse, irts, n_ox_m, n_phospho, charge, folds, n_threads, sequences=sequences, extra_mods=em_arr, mod_pos=mod_pos, mod_type=mod_type)
     model.sigma = robust_mad(rts[used] - predicted[used], floor=1e-3 * span)
     model.valid = bool(model.sigma < 0.45 * span)
     return predicted, model

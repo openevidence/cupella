@@ -270,5 +270,13 @@ def one_list_per_entry(hits: dict[str, np.ndarray], most: int) -> dict[str, np.n
     entry = entry[order]
     start = np.maximum.accumulate(np.where(np.concatenate([[True], entry[1:] != entry[:-1]]), np.arange(entry.size), 0))
     rank = np.arange(entry.size) - start
-    keep = order[rank < most]
-    return {k: (rank[rank < most].astype(np.int32) if k == "peak_rank" else v[keep]) for k, v in hits.items()}
+    mask = rank < most
+    keep = order[mask]
+    pr_new = rank[mask].astype(np.int32)
+    del order, entry, start, rank, mask
+    out: dict[str, np.ndarray] = {}
+    for k in list(hits.keys()):
+        v = hits.pop(k)
+        out[k] = pr_new if k == "peak_rank" else v[keep]
+        del v
+    return out

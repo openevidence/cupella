@@ -275,6 +275,10 @@ static py::dict hits_to_dict(const std::vector<PsmHit>& hits) {
     py::array_t<int32_t> spec_idx(n), query_idx(n), scan_num(n), pf_idx(n), pair_id(n), decoy_rank(n), orig_pep_id(n), seq_idx(n);
     py::array_t<int8_t> mod_pos0(n), mod_pos1(n), charge(n), iso_err(n);
     py::array_t<uint8_t> mod_type0(n), mod_type1(n), n_mods(n), missed(n), semi(n), rank(n);
+    py::array_t<int8_t> mod_pos({static_cast<py::ssize_t>(n), static_cast<py::ssize_t>(PsmHit::kMaxMods)});
+    py::array_t<uint8_t> mod_type({static_cast<py::ssize_t>(n), static_cast<py::ssize_t>(PsmHit::kMaxMods)});
+    int8_t* p_mp_all = mod_pos.mutable_data();
+    uint8_t* p_mt_all = mod_type.mutable_data();
     py::array_t<float> rt_min(n);
     py::array_t<double> exp_mz(n), calc_mass(n), pre_ppm(n), pre_da(n);
     py::array_t<double> hyperscore(n), poisson_ll(n), xcorr(n), xcorr_z(n), delta_xcorr(n), nl_xcorr(n), comb_score(n), delta_next(n), delta_poisson(n);
@@ -297,6 +301,10 @@ static py::dict hits_to_dict(const std::vector<PsmHit>& hits) {
         mod_pos1.mutable_at(i) = h.mod_pos[1];
         mod_type0.mutable_at(i) = h.mod_type[0];
         mod_type1.mutable_at(i) = h.mod_type[1];
+        for (int km = 0; km < PsmHit::kMaxMods; ++km) {
+            p_mp_all[i * PsmHit::kMaxMods + static_cast<size_t>(km)] = h.mod_pos[km];
+            p_mt_all[i * PsmHit::kMaxMods + static_cast<size_t>(km)] = h.mod_type[km];
+        }
         n_mods.mutable_at(i) = h.n_mods;
         missed.mutable_at(i) = h.missed;
         semi.mutable_at(i) = h.semi;
@@ -344,7 +352,7 @@ static py::dict hits_to_dict(const std::vector<PsmHit>& hits) {
     py::dict d;
     d["spec_idx"] = spec_idx; d["query_idx"] = query_idx; d["scan_num"] = scan_num; d["pf_idx"] = pf_idx;
     d["pair_id"] = pair_id; d["decoy_rank"] = decoy_rank; d["orig_pep_id"] = orig_pep_id;
-    d["seq_idx"] = seq_idx; d["mod_pos0"] = mod_pos0; d["mod_pos1"] = mod_pos1;
+    d["seq_idx"] = seq_idx; d["mod_pos0"] = mod_pos0; d["mod_pos1"] = mod_pos1; d["mod_pos"] = mod_pos; d["mod_type"] = mod_type;
     d["mod_type0"] = mod_type0; d["mod_type1"] = mod_type1; d["n_mods"] = n_mods;
     d["missed"] = missed; d["semi"] = semi; d["charge"] = charge; d["isotope_err"] = iso_err;
     d["rank"] = rank; d["rt_min"] = rt_min; d["exp_mz"] = exp_mz; d["calc_mass"] = calc_mass;
@@ -503,11 +511,218 @@ static_assert(sizeof(kDiaPackedFeatNames) / sizeof(kDiaPackedFeatNames[0]) == kD
 static_assert(kDiaPackedNFeat == kDiaPackedNFeatCore, "core feat count mismatch");
 
 
-static py::dict packed_chunks_to_dict(std::vector<PackedDiaHits>& chunks, int n_threads) {
-    const size_t ns = chunks.size();
+static py::dict spilled_chunks_to_dict(SpilledDiaChunks& sc, int n_threads, int max_per_prec = 0) {
+    const size_t ns = sc.slots.size();
     std::vector<size_t> off(ns + 1, 0);
-    for (size_t i = 0; i < ns; ++i) off[i + 1] = off[i] + chunks[i].n;
+    for (size_t i = 0; i < ns; ++i) off[i + 1] = off[i] + sc.slots[i].n;
     const size_t tot = off[ns];
+    const bool has_mob = sc.has_any_mobility && tot > 0;
+    const size_t nf_col = static_cast<size_t>(kDiaPackedNFeat);
+
+    // Direct streaming dedup path (max_per_prec > 0): computes exact np.lexsort((-rank_score, prec_idx))
+    // top-k per precursor using only 12 B/row (prec_idx + rank_score) BEFORE allocating X_base/frag_areas,
+    // eliminating both dropped multi-cell rows and the 2x X_base copy inside one_list_per_entry (0.0-ULP exact).
+    if (max_per_prec > 0 && tot > 0) {
+        std::vector<int32_t> row_to_out;
+        std::vector<int32_t> out_peak_rank;
+        size_t n_keep = 0;
+        {
+            py::gil_scoped_release rel;
+            std::vector<int32_t> all_pi(tot);
+            std::vector<double> all_rs(tot);
+            for (size_t i = 0; i < ns; ++i) {
+                const auto& sl = sc.slots[i];
+                if (sl.n == 0) continue;
+                const size_t o = off[i];
+                if (sl.file_off >= 0) {
+                    int64_t pos_pi = sl.file_off;
+                    if (!SpilledDiaChunks::read_all(sc.spill_fd, all_pi.data() + o, sl.n * sizeof(int32_t), pos_pi))
+                        throw std::runtime_error("Failed reading spilled prec_idx");
+                    // rank_score starts after: 3*int32 + 2*float + 1*uint8 = 21 bytes/row
+                    int64_t pos_rs = sl.file_off + static_cast<int64_t>(sl.n * (3 * sizeof(int32_t) + 2 * sizeof(float) + sizeof(uint8_t)));
+                    if (!SpilledDiaChunks::read_all(sc.spill_fd, all_rs.data() + o, sl.n * sizeof(double), pos_rs))
+                        throw std::runtime_error("Failed reading spilled rank_score");
+                } else {
+                    const auto& c = sc.chunks[i];
+                    std::memcpy(all_pi.data() + o, c.prec_idx.data(), sl.n * sizeof(int32_t));
+                    std::memcpy(all_rs.data() + o, c.rank_score.data(), sl.n * sizeof(double));
+                }
+            }
+            std::vector<uint32_t> ord(tot);
+            for (size_t i = 0; i < tot; ++i) ord[i] = static_cast<uint32_t>(i);
+            std::stable_sort(ord.begin(), ord.end(), [&](uint32_t a, uint32_t b) noexcept {
+                if (all_pi[a] != all_pi[b]) return all_pi[a] < all_pi[b];
+                const double ra = all_rs[a], rb = all_rs[b];
+                const bool na = std::isnan(ra), nb = std::isnan(rb);
+                if (na != nb) return !na;
+                if (ra != rb) return ra > rb;
+                return a < b;
+            });
+            std::vector<double>().swap(all_rs);
+            row_to_out.assign(tot, -1);
+            out_peak_rank.reserve(tot / 2 + 16);
+            int32_t prev_p = -1;
+            int32_t cur_rk = 0;
+            for (size_t k = 0; k < tot; ++k) {
+                const uint32_t idx = ord[k];
+                const int32_t p = all_pi[idx];
+                if (k == 0 || p != prev_p) {
+                    prev_p = p;
+                    cur_rk = 0;
+                } else {
+                    ++cur_rk;
+                }
+                if (cur_rk < max_per_prec) {
+                    row_to_out[idx] = static_cast<int32_t>(n_keep++);
+                    out_peak_rank.push_back(cur_rk);
+                }
+            }
+            std::vector<int32_t>().swap(all_pi);
+            std::vector<uint32_t>().swap(ord);
+#if defined(__linux__) && defined(__GLIBC__)
+            ::malloc_trim(0);
+#endif
+        }
+        const py::ssize_t sn = static_cast<py::ssize_t>(n_keep);
+        py::array_t<int32_t> prec_idx(sn), peak_rank(sn), apex_scan_idx(sn);
+        py::array_t<float> rt_apex(sn), fwhm_scans(sn);
+        py::array_t<uint8_t> is_staggered(sn);
+        py::array_t<double> rank_score(sn);
+        py::array_t<float> frag_med_ppm(sn), frag_mad_ppm(sn), ms1_ppm(sn), ms1_area(sn), xic_area(sn);
+        py::array_t<float> frag_areas({sn, py::ssize_t(12)});
+        py::array_t<float> X_base({sn, kDiaPackedNFeat});
+        py::array_t<float> mobility = has_mob ? py::array_t<float>({sn, py::ssize_t(3)}) : py::array_t<float>(0);
+        py::array_t<int32_t> strip_arr = has_mob ? py::array_t<int32_t>(sn) : py::array_t<int32_t>(0);
+
+        if (n_keep > 0) {
+            int32_t* p_pi = prec_idx.mutable_data();
+            int32_t* p_pr = peak_rank.mutable_data();
+            int32_t* p_as = apex_scan_idx.mutable_data();
+            float* p_rt = rt_apex.mutable_data();
+            float* p_fw = fwhm_scans.mutable_data();
+            uint8_t* p_is = is_staggered.mutable_data();
+            double* p_rs = rank_score.mutable_data();
+            float* p_fmp = frag_med_ppm.mutable_data();
+            float* p_fma = frag_mad_ppm.mutable_data();
+            float* p_mp = ms1_ppm.mutable_data();
+            float* p_ma = ms1_area.mutable_data();
+            float* p_xa = xic_area.mutable_data();
+            float* p_fa = frag_areas.mutable_data();
+            float* p_X = X_base.mutable_data();
+            float* p_mob = has_mob ? mobility.mutable_data() : nullptr;
+            int32_t* p_str = has_mob ? strip_arr.mutable_data() : nullptr;
+            std::memcpy(p_pr, out_peak_rank.data(), n_keep * sizeof(int32_t));
+            std::vector<int32_t>().swap(out_peak_rank);
+
+            py::gil_scoped_release rel;
+            std::vector<int32_t> s_pi, s_pr, s_as;
+            std::vector<float> s_rt, s_fw, s_fmp, s_fma, s_mp, s_ma, s_xa, s_fa, s_X, s_mob;
+            std::vector<uint8_t> s_is;
+            std::vector<double> s_rs;
+            for (size_t i = 0; i < ns; ++i) {
+                const auto& sl = sc.slots[i];
+                if (sl.n == 0) continue;
+                const size_t o = off[i];
+                const int32_t* r2o = row_to_out.data() + o;
+                bool any_kept = false;
+                for (size_t r = 0; r < sl.n; ++r) {
+                    if (r2o[r] >= 0) { any_kept = true; break; }
+                }
+                if (!any_kept) {
+                    sc.chunks[i] = PackedDiaHits{};
+#if defined(__linux__)
+                    if (sl.file_off >= 0 && sc.spill_fd >= 0)
+                        (void)::posix_fadvise(sc.spill_fd, static_cast<off_t>(sl.file_off), static_cast<off_t>(sl.file_bytes), POSIX_FADV_DONTNEED);
+#endif
+                    continue;
+                }
+                const int32_t* src_pi; const int32_t* src_as;
+                const float* src_rt; const float* src_fw; const uint8_t* src_is; const double* src_rs;
+                const float* src_fmp; const float* src_fma; const float* src_mp; const float* src_ma; const float* src_xa;
+                const float* src_fa; const float* src_X; const float* src_mob = nullptr;
+                if (sl.file_off >= 0) {
+                    s_pi.resize(sl.n); s_pr.resize(sl.n); s_as.resize(sl.n);
+                    s_rt.resize(sl.n); s_fw.resize(sl.n); s_is.resize(sl.n); s_rs.resize(sl.n);
+                    s_fmp.resize(sl.n); s_fma.resize(sl.n); s_mp.resize(sl.n); s_ma.resize(sl.n); s_xa.resize(sl.n);
+                    s_fa.resize(sl.n * 12); s_X.resize(sl.n * nf_col);
+                    if (sl.has_mobility) s_mob.resize(sl.n * 3);
+                    int64_t pos = sl.file_off;
+                    bool ok = true;
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_pi.data(), sl.n * sizeof(int32_t), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_pr.data(), sl.n * sizeof(int32_t), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_as.data(), sl.n * sizeof(int32_t), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_rt.data(), sl.n * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_fw.data(), sl.n * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_is.data(), sl.n * sizeof(uint8_t), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_rs.data(), sl.n * sizeof(double), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_fmp.data(), sl.n * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_fma.data(), sl.n * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_mp.data(), sl.n * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_ma.data(), sl.n * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_xa.data(), sl.n * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_fa.data(), sl.n * 12 * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_X.data(), sl.n * nf_col * sizeof(float), pos);
+                    if (sl.has_mobility) ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, s_mob.data(), sl.n * 3 * sizeof(float), pos);
+                    if (!ok) throw std::runtime_error("Failed reading spilled DIA hits chunk");
+#if defined(__linux__)
+                    (void)::posix_fadvise(sc.spill_fd, static_cast<off_t>(sl.file_off), static_cast<off_t>(sl.file_bytes), POSIX_FADV_DONTNEED);
+#endif
+                    src_pi = s_pi.data(); src_as = s_as.data(); src_rt = s_rt.data(); src_fw = s_fw.data();
+                    src_is = s_is.data(); src_rs = s_rs.data(); src_fmp = s_fmp.data(); src_fma = s_fma.data();
+                    src_mp = s_mp.data(); src_ma = s_ma.data(); src_xa = s_xa.data();
+                    src_fa = s_fa.data(); src_X = s_X.data(); src_mob = sl.has_mobility ? s_mob.data() : nullptr;
+                } else {
+                    const auto& c = sc.chunks[i];
+                    src_pi = c.prec_idx.data(); src_as = c.apex_scan_idx.data(); src_rt = c.rt_apex.data(); src_fw = c.fwhm_scans.data();
+                    src_is = c.is_staggered.data(); src_rs = c.rank_score.data(); src_fmp = c.frag_med_ppm.data(); src_fma = c.frag_mad_ppm.data();
+                    src_mp = c.ms1_ppm.data(); src_ma = c.ms1_area.data(); src_xa = c.xic_area.data();
+                    src_fa = c.frag_areas.data(); src_X = c.X_base.data(); src_mob = c.mobility.empty() ? nullptr : c.mobility.data();
+                }
+                const int32_t strip_id = static_cast<int32_t>(i);
+                for (size_t r = 0; r < sl.n; ++r) {
+                    const int32_t dst = r2o[r];
+                    if (dst < 0) continue;
+                    const size_t d = static_cast<size_t>(dst);
+                    p_pi[d] = src_pi[r]; p_as[d] = src_as[r]; p_rt[d] = src_rt[r]; p_fw[d] = src_fw[r];
+                    p_is[d] = src_is[r]; p_rs[d] = src_rs[r]; p_fmp[d] = src_fmp[r]; p_fma[d] = src_fma[r];
+                    p_mp[d] = src_mp[r]; p_ma[d] = src_ma[r]; p_xa[d] = src_xa[r];
+                    std::memcpy(p_fa + d * 12, src_fa + r * 12, 12 * sizeof(float));
+                    std::memcpy(p_X + d * nf_col, src_X + r * nf_col, nf_col * sizeof(float));
+                    if (has_mob) {
+                        if (src_mob != nullptr) std::memcpy(p_mob + d * 3, src_mob + r * 3, 3 * sizeof(float));
+                        else { p_mob[d * 3] = 0.0f; p_mob[d * 3 + 1] = 0.0f; p_mob[d * 3 + 2] = 0.0f; }
+                        p_str[d] = strip_id;
+                    }
+                }
+                sc.chunks[i] = PackedDiaHits{};
+            }
+            sc.close_spill();
+            std::vector<int32_t>().swap(row_to_out);
+            std::vector<int32_t>().swap(s_pi); std::vector<int32_t>().swap(s_pr); std::vector<int32_t>().swap(s_as);
+            std::vector<float>().swap(s_rt); std::vector<float>().swap(s_fw); std::vector<uint8_t>().swap(s_is);
+            std::vector<double>().swap(s_rs); std::vector<float>().swap(s_fmp); std::vector<float>().swap(s_fma);
+            std::vector<float>().swap(s_mp); std::vector<float>().swap(s_ma); std::vector<float>().swap(s_xa);
+            std::vector<float>().swap(s_fa); std::vector<float>().swap(s_X); std::vector<float>().swap(s_mob);
+#if defined(__linux__) && defined(__GLIBC__)
+            ::malloc_trim(0);
+#endif
+        }
+        sc.close_spill();
+        py::dict d;
+        d["prec_idx"] = prec_idx; d["peak_rank"] = peak_rank; d["apex_scan_idx"] = apex_scan_idx;
+        d["rt_apex"] = rt_apex; d["fwhm_scans"] = fwhm_scans; d["is_staggered"] = is_staggered;
+        d["rank_score"] = rank_score;
+        d["frag_med_ppm"] = frag_med_ppm; d["frag_mad_ppm"] = frag_mad_ppm;
+        d["ms1_ppm"] = ms1_ppm; d["ms1_area"] = ms1_area; d["xic_area"] = xic_area;
+        d["frag_areas"] = frag_areas;
+        d["X_base"] = X_base;
+        if (has_mob) {
+            d["mobility"] = mobility;
+            d["strip"] = strip_arr;
+        }
+        return d;
+    }
+
     const py::ssize_t sn = static_cast<py::ssize_t>(tot);
     py::array_t<int32_t> prec_idx(sn), peak_rank(sn), apex_scan_idx(sn);
     py::array_t<float> rt_apex(sn), fwhm_scans(sn);
@@ -516,8 +731,8 @@ static py::dict packed_chunks_to_dict(std::vector<PackedDiaHits>& chunks, int n_
     py::array_t<float> frag_med_ppm(sn), frag_mad_ppm(sn), ms1_ppm(sn), ms1_area(sn), xic_area(sn);
     py::array_t<float> frag_areas({sn, py::ssize_t(12)});
     py::array_t<float> X_base({sn, kDiaPackedNFeat});
-    std::vector<float> mobility;
-    for (const PackedDiaHits& c : chunks) mobility.insert(mobility.end(), c.mobility.begin(), c.mobility.end());
+    py::array_t<float> mobility = has_mob ? py::array_t<float>({sn, py::ssize_t(3)}) : py::array_t<float>(0);
+    py::array_t<int32_t> strip_arr = has_mob ? py::array_t<int32_t>(sn) : py::array_t<int32_t>(0);
 
     if (tot > 0) {
         int32_t* p_pi = prec_idx.mutable_data();
@@ -533,38 +748,105 @@ static py::dict packed_chunks_to_dict(std::vector<PackedDiaHits>& chunks, int n_
         float* p_ma = ms1_area.mutable_data();
         float* p_xa = xic_area.mutable_data();
         float* p_fa = frag_areas.mutable_data();
-            float* p_X = X_base.mutable_data();
-        const size_t nf_col = static_cast<size_t>(kDiaPackedNFeat);
+        float* p_X = X_base.mutable_data();
+        float* p_mob = has_mob ? mobility.mutable_data() : nullptr;
+        int32_t* p_str = has_mob ? strip_arr.mutable_data() : nullptr;
         int nt = n_threads;
 #ifdef _OPENMP
         if (nt <= 0) nt = omp_get_max_threads();
-        #pragma omp parallel for num_threads(nt) schedule(dynamic, 1) if(nt > 1 && tot >= 32768)
 #else
         (void)n_threads; (void)nt;
 #endif
-        for (int64_t ii = 0; ii < static_cast<int64_t>(ns); ++ii) {
-            size_t i = static_cast<size_t>(ii);
-            auto& c = chunks[i];
-            if (c.n == 0) continue;
-            size_t o = off[i];
-            std::memcpy(p_pi + o, c.prec_idx.data(), c.n * sizeof(int32_t));
-            std::memcpy(p_pr + o, c.peak_rank.data(), c.n * sizeof(int32_t));
-            std::memcpy(p_as + o, c.apex_scan_idx.data(), c.n * sizeof(int32_t));
-            std::memcpy(p_rt + o, c.rt_apex.data(), c.n * sizeof(float));
-            std::memcpy(p_fw + o, c.fwhm_scans.data(), c.n * sizeof(float));
-            std::memcpy(p_is + o, c.is_staggered.data(), c.n * sizeof(uint8_t));
-            std::memcpy(p_rs + o, c.rank_score.data(), c.n * sizeof(double));
-            std::memcpy(p_fmp + o, c.frag_med_ppm.data(), c.n * sizeof(float));
-            std::memcpy(p_fma + o, c.frag_mad_ppm.data(), c.n * sizeof(float));
-            std::memcpy(p_mp + o, c.ms1_ppm.data(), c.n * sizeof(float));
-            std::memcpy(p_ma + o, c.ms1_area.data(), c.n * sizeof(float));
-            std::memcpy(p_xa + o, c.xic_area.data(), c.n * sizeof(float));
-            std::memcpy(p_fa + o * 12, c.frag_areas.data(), c.n * 12 * sizeof(float));
-            std::memcpy(p_X + o * nf_col, c.X_base.data(), c.n * nf_col * sizeof(float));
-            // Offsets are fixed; this worker has finished the only read of its chunk.
-            c = PackedDiaHits{};
+        if (sc.spill_fd < 0) {
+#ifdef _OPENMP
+            #pragma omp parallel for num_threads(nt) schedule(dynamic, 1) if(nt > 1 && tot >= 32768)
+#endif
+            for (int64_t ii = 0; ii < static_cast<int64_t>(ns); ++ii) {
+                size_t i = static_cast<size_t>(ii);
+                auto& c = sc.chunks[i];
+                if (c.n == 0) continue;
+                size_t o = off[i];
+                std::memcpy(p_pi + o, c.prec_idx.data(), c.n * sizeof(int32_t));
+                std::memcpy(p_pr + o, c.peak_rank.data(), c.n * sizeof(int32_t));
+                std::memcpy(p_as + o, c.apex_scan_idx.data(), c.n * sizeof(int32_t));
+                std::memcpy(p_rt + o, c.rt_apex.data(), c.n * sizeof(float));
+                std::memcpy(p_fw + o, c.fwhm_scans.data(), c.n * sizeof(float));
+                std::memcpy(p_is + o, c.is_staggered.data(), c.n * sizeof(uint8_t));
+                std::memcpy(p_rs + o, c.rank_score.data(), c.n * sizeof(double));
+                std::memcpy(p_fmp + o, c.frag_med_ppm.data(), c.n * sizeof(float));
+                std::memcpy(p_fma + o, c.frag_mad_ppm.data(), c.n * sizeof(float));
+                std::memcpy(p_mp + o, c.ms1_ppm.data(), c.n * sizeof(float));
+                std::memcpy(p_ma + o, c.ms1_area.data(), c.n * sizeof(float));
+                std::memcpy(p_xa + o, c.xic_area.data(), c.n * sizeof(float));
+                std::memcpy(p_fa + o * 12, c.frag_areas.data(), c.n * 12 * sizeof(float));
+                std::memcpy(p_X + o * nf_col, c.X_base.data(), c.n * nf_col * sizeof(float));
+                if (has_mob) {
+                    if (!c.mobility.empty()) std::memcpy(p_mob + o * 3, c.mobility.data(), c.n * 3 * sizeof(float));
+                    else std::fill_n(p_mob + o * 3, c.n * 3, 0.0f);
+                    std::fill_n(p_str + o, c.n, static_cast<int32_t>(i));
+                }
+                c = PackedDiaHits{};
+            }
+        } else {
+            py::gil_scoped_release rel;
+            for (size_t i = 0; i < ns; ++i) {
+                const auto& sl = sc.slots[i];
+                if (sl.n == 0) continue;
+                const size_t o = off[i];
+                if (sl.file_off >= 0) {
+                    int64_t pos = sl.file_off;
+                    bool ok = true;
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_pi + o, sl.n * sizeof(int32_t), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_pr + o, sl.n * sizeof(int32_t), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_as + o, sl.n * sizeof(int32_t), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_rt + o, sl.n * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_fw + o, sl.n * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_is + o, sl.n * sizeof(uint8_t), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_rs + o, sl.n * sizeof(double), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_fmp + o, sl.n * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_fma + o, sl.n * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_mp + o, sl.n * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_ma + o, sl.n * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_xa + o, sl.n * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_fa + o * 12, sl.n * 12 * sizeof(float), pos);
+                    ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_X + o * nf_col, sl.n * nf_col * sizeof(float), pos);
+                    if (has_mob) {
+                        if (sl.has_mobility) ok = ok && SpilledDiaChunks::read_all(sc.spill_fd, p_mob + o * 3, sl.n * 3 * sizeof(float), pos);
+                        else std::fill_n(p_mob + o * 3, sl.n * 3, 0.0f);
+                        std::fill_n(p_str + o, sl.n, static_cast<int32_t>(i));
+                    }
+                    if (!ok) throw std::runtime_error("Failed reading spilled DIA hits chunk");
+#if defined(__linux__)
+                    (void)::posix_fadvise(sc.spill_fd, static_cast<off_t>(sl.file_off), static_cast<off_t>(sl.file_bytes), POSIX_FADV_DONTNEED);
+#endif
+                } else {
+                    auto& c = sc.chunks[i];
+                    std::memcpy(p_pi + o, c.prec_idx.data(), c.n * sizeof(int32_t));
+                    std::memcpy(p_pr + o, c.peak_rank.data(), c.n * sizeof(int32_t));
+                    std::memcpy(p_as + o, c.apex_scan_idx.data(), c.n * sizeof(int32_t));
+                    std::memcpy(p_rt + o, c.rt_apex.data(), c.n * sizeof(float));
+                    std::memcpy(p_fw + o, c.fwhm_scans.data(), c.n * sizeof(float));
+                    std::memcpy(p_is + o, c.is_staggered.data(), c.n * sizeof(uint8_t));
+                    std::memcpy(p_rs + o, c.rank_score.data(), c.n * sizeof(double));
+                    std::memcpy(p_fmp + o, c.frag_med_ppm.data(), c.n * sizeof(float));
+                    std::memcpy(p_fma + o, c.frag_mad_ppm.data(), c.n * sizeof(float));
+                    std::memcpy(p_mp + o, c.ms1_ppm.data(), c.n * sizeof(float));
+                    std::memcpy(p_ma + o, c.ms1_area.data(), c.n * sizeof(float));
+                    std::memcpy(p_xa + o, c.xic_area.data(), c.n * sizeof(float));
+                    std::memcpy(p_fa + o * 12, c.frag_areas.data(), c.n * 12 * sizeof(float));
+                    std::memcpy(p_X + o * nf_col, c.X_base.data(), c.n * nf_col * sizeof(float));
+                    if (has_mob) {
+                        if (!c.mobility.empty()) std::memcpy(p_mob + o * 3, c.mobility.data(), c.n * 3 * sizeof(float));
+                        else std::fill_n(p_mob + o * 3, c.n * 3, 0.0f);
+                        std::fill_n(p_str + o, c.n, static_cast<int32_t>(i));
+                    }
+                    c = PackedDiaHits{};
+                }
+            }
+            sc.close_spill();
         }
     }
+    sc.close_spill();
     py::dict d;
     d["prec_idx"] = prec_idx; d["peak_rank"] = peak_rank; d["apex_scan_idx"] = apex_scan_idx;
     d["rt_apex"] = rt_apex; d["fwhm_scans"] = fwhm_scans; d["is_staggered"] = is_staggered;
@@ -573,11 +855,9 @@ static py::dict packed_chunks_to_dict(std::vector<PackedDiaHits>& chunks, int n_
     d["ms1_ppm"] = ms1_ppm; d["ms1_area"] = ms1_area; d["xic_area"] = xic_area;
     d["frag_areas"] = frag_areas;
     d["X_base"] = X_base;
-    if (!mobility.empty()) {
-        d["mobility"] = vec_to_np(mobility).attr("reshape")(sn, 3);
-        std::vector<int32_t> strip;
-        for (size_t i = 0; i < ns; ++i) strip.insert(strip.end(), off[i + 1] - off[i], static_cast<int32_t>(i));
-        d["strip"] = vec_to_np(strip);
+    if (has_mob) {
+        d["mobility"] = mobility;
+        d["strip"] = strip_arr;
     }
     return d;
 }
@@ -1488,6 +1768,26 @@ PYBIND11_MODULE(_cupella_ext, m) {
         .def_readonly("target_peps_il", &DigestDB::target_peps_il)
         .def("residue_masses", [](const DigestDB& db) { return ResidueMasses{db.aa_table, db.static_nterm_mass, db.static_cterm_mass}; })
         .def("variable_mod_masses", [](const DigestDB& db) { return vec_to_np(std::vector<double>(db.var_mod_mass.begin(), db.var_mod_mass.end())); })
+        .def("nterm_mod_mask", &DigestDB::nterm_mod_mask)
+        .def("variable_mod_sites", [](const DigestDB& db) { return vec_to_np(std::vector<uint8_t>(db.var_mod_site.begin(), db.var_mod_site.end())); })
+        .def("get_peptidoform_mods", [](const DigestDB& db, ArrC<int32_t> pf_ids) {
+            const size_t n = static_cast<size_t>(pf_ids.size());
+            const int32_t* ids = pf_ids.data();
+            py::array_t<int8_t> mp({static_cast<py::ssize_t>(n), static_cast<py::ssize_t>(Peptidoform::kMaxMods)});
+            py::array_t<uint8_t> mt({static_cast<py::ssize_t>(n), static_cast<py::ssize_t>(Peptidoform::kMaxMods)});
+            py::array_t<uint8_t> nm(n), ic(n);
+            int8_t* p_mp = mp.mutable_data(); uint8_t* p_mt = mt.mutable_data();
+            uint8_t* p_nm = nm.mutable_data(); uint8_t* p_ic = ic.mutable_data();
+            for (size_t i = 0; i < n; ++i) {
+                const Peptidoform pf = db.peptidoform(static_cast<size_t>(ids[i]));
+                p_nm[i] = pf.n_mods; p_ic[i] = pf.is_comp;
+                for (int km = 0; km < Peptidoform::kMaxMods; ++km) {
+                    p_mp[i * Peptidoform::kMaxMods + static_cast<size_t>(km)] = pf.mod_pos[km];
+                    p_mt[i * Peptidoform::kMaxMods + static_cast<size_t>(km)] = pf.mod_type[km];
+                }
+            }
+            return py::make_tuple(mp, mt, nm, ic);
+        }, py::arg("pf_ids"))
         .def("n_sequences", [](const DigestDB& db) { return static_cast<int64_t>(db.n_sequences()); })
         .def("n_peptidoforms", [](const DigestDB& db) { return static_cast<int64_t>(db.forms.size()); })
         .def("get_sequences", [](const DigestDB& db, const std::vector<int32_t>& ids) {
@@ -1529,12 +1829,18 @@ PYBIND11_MODULE(_cupella_ext, m) {
         })
         .def("peptidoform_modifications", [](const DigestDB& db) {
             const size_t n = db.forms.size();
-            py::array_t<int8_t> pos(std::vector<py::ssize_t>{static_cast<py::ssize_t>(n), 2});
-            py::array_t<uint8_t> type(std::vector<py::ssize_t>{static_cast<py::ssize_t>(n), 2});
-            for (size_t i = 0; i < n; ++i) for (size_t m = 0; m < 2; ++m) {
-                const bool used = m < db.forms[i].count();
-                pos.mutable_at(i, m) = used ? db.forms[i].mod_pos[m] : static_cast<int8_t>(-1);
-                type.mutable_at(i, m) = used ? db.forms[i].mod_type[m] : static_cast<uint8_t>(0);
+            int max_k = 2;
+            for (const auto& em : db.extra_mods) max_k = std::max(max_k, static_cast<int>(em.n_mods));
+            py::array_t<int8_t> pos(std::vector<py::ssize_t>{static_cast<py::ssize_t>(n), static_cast<py::ssize_t>(max_k)});
+            py::array_t<uint8_t> type(std::vector<py::ssize_t>{static_cast<py::ssize_t>(n), static_cast<py::ssize_t>(max_k)});
+            int8_t* p_pos = pos.mutable_data();
+            uint8_t* p_type = type.mutable_data();
+            for (size_t i = 0; i < n; ++i) {
+                const Peptidoform f = db.peptidoform(i);
+                for (int m = 0; m < max_k; ++m) {
+                    p_pos[i * static_cast<size_t>(max_k) + static_cast<size_t>(m)] = m < f.n_mods ? f.mod_pos[m] : static_cast<int8_t>(-1);
+                    p_type[i * static_cast<size_t>(max_k) + static_cast<size_t>(m)] = m < f.n_mods ? f.mod_type[m] : static_cast<uint8_t>(0);
+                }
             }
             return py::make_tuple(pos, type);
         })
@@ -1603,20 +1909,27 @@ PYBIND11_MODULE(_cupella_ext, m) {
         // unspecific, and sites and codes of up to two modifications.
         .def("peptidoforms_at", [](const DigestDB& db, const ArrC<int64_t>& places) {
             const py::ssize_t n = places.size();
-            py::array_t<int32_t> sequence(n), pair(n), rank(n), peptide(n);
-            py::array_t<double> mass(n);
-            py::array_t<uint8_t> missed(n), semi(n);
-            py::array_t<int8_t> pos(std::vector<py::ssize_t>{n, 2});
-            py::array_t<uint8_t> kind(std::vector<py::ssize_t>{n, 2});
+            int max_k = 2;
             for (py::ssize_t i = 0; i < n; ++i) {
                 const int64_t at = places.data()[i];
                 if (at < 0 || at >= static_cast<int64_t>(db.forms.size())) throw std::out_of_range("peptidoforms_at: no form at this place");
-                const Peptidoform f = db.peptidoform(static_cast<size_t>(at));
+                const FormKey& fk = db.forms[static_cast<size_t>(at)];
+                if (fk.is_extra()) max_k = std::max(max_k, static_cast<int>(db.extra_mods[fk.extra_index()].n_mods));
+            }
+            py::array_t<int32_t> sequence(n), pair(n), rank(n), peptide(n);
+            py::array_t<double> mass(n);
+            py::array_t<uint8_t> missed(n), semi(n);
+            py::array_t<int8_t> pos(std::vector<py::ssize_t>{n, static_cast<py::ssize_t>(max_k)});
+            py::array_t<uint8_t> kind(std::vector<py::ssize_t>{n, static_cast<py::ssize_t>(max_k)});
+            int8_t* p_pos = pos.mutable_data();
+            uint8_t* p_kind = kind.mutable_data();
+            for (py::ssize_t i = 0; i < n; ++i) {
+                const Peptidoform f = db.peptidoform(static_cast<size_t>(places.data()[i]));
                 sequence.mutable_data()[i] = f.seq_idx; pair.mutable_data()[i] = f.pair_id; rank.mutable_data()[i] = f.decoy_rank; peptide.mutable_data()[i] = f.orig_pep_id;
                 mass.mutable_data()[i] = f.neutral_mass; missed.mutable_data()[i] = f.missed; semi.mutable_data()[i] = f.semi;
-                for (int m = 0; m < 2; ++m) {
-                    pos.mutable_data()[2 * i + m] = m < f.n_mods ? f.mod_pos[m] : static_cast<int8_t>(-1);
-                    kind.mutable_data()[2 * i + m] = m < f.n_mods ? f.mod_type[m] : static_cast<uint8_t>(0);
+                for (int m = 0; m < max_k; ++m) {
+                    p_pos[i * max_k + m] = m < f.n_mods ? f.mod_pos[m] : static_cast<int8_t>(-1);
+                    p_kind[i * max_k + m] = m < f.n_mods ? f.mod_type[m] : static_cast<uint8_t>(0);
                 }
             }
             return py::make_tuple(sequence, pair, rank, peptide, mass, missed, semi, pos, kind);
@@ -1644,7 +1957,7 @@ PYBIND11_MODULE(_cupella_ext, m) {
             {
                 py::gil_scoped_release release;
                 std::vector<int64_t> first(static_cast<size_t>(n_pairs) + 1, 0);        // of the signatures of every pair
-                for (int64_t k = 0; k < n_wanted; ++k) if (wanted[k] >= 0 && (wanted[k] >> 16) < n_pairs) ++first[static_cast<size_t>(wanted[k] >> 16) + 1];
+                for (int64_t k = 0; k < n_wanted; ++k) if (wanted[k] >= 0 && (wanted[k] >> 32) < n_pairs) ++first[static_cast<size_t>(wanted[k] >> 32) + 1];
                 const int64_t skipped = std::lower_bound(wanted, wanted + n_wanted, int64_t{0}) - wanted;
                 first[0] = skipped;
                 for (size_t p = 1; p < first.size(); ++p) first[p] += first[p - 1];
@@ -2061,7 +2374,14 @@ PYBIND11_MODULE(_cupella_ext, m) {
     m.def("averagine_envelope3", &averagine_envelope3);
 
     py::class_<ResidueMasses>(m, "ResidueMasses")
-        .def(py::init([](bool carbamidomethyl) { return ResidueMasses{aa_mass_table(carbamidomethyl), 0.0, 0.0}; }), py::arg("carbamidomethyl"));
+        .def(py::init([](bool carbamidomethyl) { return ResidueMasses{aa_mass_table(carbamidomethyl), 0.0, 0.0}; }), py::arg("carbamidomethyl"))
+        .def("peptide_neutral_mass", [](const ResidueMasses& rm, const std::string& seq) {
+            double tot = rm.nterm + rm.cterm + MASS_H2O;
+            for (unsigned char c : seq) {
+                if (c < 128 && rm.aa[c] > 0.0) tot += rm.aa[c];
+            }
+            return tot;
+        }, py::arg("seq"));
     py::class_<FragmentTolerance>(m, "FragmentTolerance")
         .def(py::init([](double ppm, double da, double shift_ppm, double shift_da) { return FragmentTolerance{ppm, da, shift_ppm, shift_da}; }),
              py::arg("ppm"), py::arg("da"), py::arg("shift_ppm"), py::arg("shift_da"));
@@ -2359,26 +2679,46 @@ PYBIND11_MODULE(_cupella_ext, m) {
         .def_readonly("loss_best", &rt_net::RtConvModel::loss_best)
         .def_readonly("y_scale", &rt_net::RtConvModel::y_scale)
         .def("predict_indexed", [](const rt_net::RtConvModel& mdl, const std::vector<std::string>& uniq_seqs,
-                                   ArrC<int64_t> inverse, ArrC<float> global_feats, ArrC<double> start, int n_threads) {
+                                   ArrC<int64_t> inverse, ArrC<float> global_feats, ArrC<double> start,
+                                   int n_threads, std::optional<ArrC<int16_t>> mod_pos, std::optional<ArrC<uint8_t>> mod_type) {
             const int64_t n = inverse.size(), n_u = static_cast<int64_t>(uniq_seqs.size());
             if (global_feats.ndim() != 2 || global_feats.shape(0) != n || (mdl.valid && global_feats.shape(1) != mdl.lay.n_global) || start.size() != n)
                 throw std::invalid_argument("RtConvModel.predict_indexed: shape mismatch");
             const int64_t* inv = inverse.data();
             for (int64_t i = 0; i < n; ++i) if (inv[i] < 0 || inv[i] >= n_u) throw std::out_of_range("RtConvModel.predict_indexed: inverse out of range");
-            const rt_net::TokenBank bank = rt_net::TokenBank::build(uniq_seqs);
+            int mcols = 0;
+            if (mod_pos.has_value() != mod_type.has_value())
+                throw std::invalid_argument("RtConvModel.predict_indexed: mod_pos and mod_type must both be given or both None");
+            if (mod_pos) {
+                if (mod_pos->ndim() != 2 || mod_pos->shape(0) != n_u || mod_type->ndim() != 2 || mod_type->shape(0) != n_u || mod_pos->shape(1) != mod_type->shape(1))
+                    throw std::invalid_argument("RtConvModel.predict_indexed: mod arrays must be n_u x k");
+                mcols = static_cast<int>(mod_pos->shape(1));
+            }
+            const rt_net::TokenBank bank = rt_net::TokenBank::build(
+                uniq_seqs, mod_pos ? mod_pos->data() : nullptr, mod_type ? mod_type->data() : nullptr,
+                mcols, mdl.nterm_mod_mask, mdl.has_nterm_mask);
             std::vector<double> out;
             { py::gil_scoped_release rel; out = mdl.predict_indexed(bank, inv, static_cast<size_t>(n), global_feats.data(), start.data(), n_threads); }
             return vec_to_np(out);
-        }, py::arg("uniq_sequences"), py::arg("inverse"), py::arg("global_feats"), py::arg("start"), py::arg("n_threads") = 1)
+        }, py::arg("uniq_sequences"), py::arg("inverse"), py::arg("global_feats"), py::arg("start"),
+           py::arg("n_threads") = 1, py::arg("mod_pos").none(true) = py::none(), py::arg("mod_type").none(true) = py::none())
         .def("predict", [](const rt_net::RtConvModel& mdl, const std::vector<std::string>& seqs,
                            ArrC<float> global_feats, ArrC<double> start,
                            std::optional<ArrC<int16_t>> mod_pos, std::optional<ArrC<uint8_t>> mod_type, int n_threads) {
             const int64_t n = static_cast<int64_t>(seqs.size());
             if (global_feats.ndim() != 2 || global_feats.shape(0) != n || (mdl.valid && global_feats.shape(1) != mdl.lay.n_global) || start.size() != n)
                 throw std::invalid_argument("RtConvModel.predict: shape mismatch");
-            if ((mod_pos.has_value() != mod_type.has_value()) || (mod_pos && (mod_pos->ndim() != 2 || mod_pos->shape(0) != n || mod_pos->shape(1) != 2 || mod_type->ndim() != 2 || mod_type->shape(0) != n || mod_type->shape(1) != 2)))
-                throw std::invalid_argument("RtConvModel.predict: mod arrays must be n x 2");
-            const rt_net::TokenBank bank = rt_net::TokenBank::build(seqs, mod_pos ? mod_pos->data() : nullptr, mod_type ? mod_type->data() : nullptr);
+            int mcols = 0;
+            if (mod_pos.has_value() != mod_type.has_value())
+                throw std::invalid_argument("RtConvModel.predict: mod_pos and mod_type must both be given or both None");
+            if (mod_pos) {
+                if (mod_pos->ndim() != 2 || mod_pos->shape(0) != n || mod_type->ndim() != 2 || mod_type->shape(0) != n || mod_pos->shape(1) != mod_type->shape(1))
+                    throw std::invalid_argument("RtConvModel.predict: mod arrays must be n x k");
+                mcols = static_cast<int>(mod_pos->shape(1));
+            }
+            const rt_net::TokenBank bank = rt_net::TokenBank::build(
+                seqs, mod_pos ? mod_pos->data() : nullptr, mod_type ? mod_type->data() : nullptr,
+                mcols, mdl.nterm_mod_mask, mdl.has_nterm_mask);
             std::vector<double> out;
             { py::gil_scoped_release rel; out = mdl.predict(bank, global_feats.data(), start.data(), n_threads); }
             return vec_to_np(out);
@@ -2436,7 +2776,8 @@ PYBIND11_MODULE(_cupella_ext, m) {
     }, py::arg("Z"), py::arg("r"), py::arg("lam"), py::arg("sig"));
 
     m.def("fit_rt_conv", [](const std::vector<std::string>& seqs, ArrC<float> global_feats, ArrC<double> target, ArrC<double> start, ArrC<uint8_t> held,
-                            std::optional<ArrC<int16_t>> mod_pos, std::optional<ArrC<uint8_t>> mod_type, int epochs, int n_threads) {
+                            std::optional<ArrC<int16_t>> mod_pos, std::optional<ArrC<uint8_t>> mod_type, int epochs, int n_threads,
+                            std::optional<uint64_t> nterm_mod_mask) {
         const int64_t n = static_cast<int64_t>(seqs.size());
         if (global_feats.ndim() != 2 || global_feats.shape(0) != n || target.size() != n || start.size() != n || held.size() != n)
             throw std::invalid_argument("fit_rt_conv: array lengths differ");
@@ -2444,15 +2785,27 @@ PYBIND11_MODULE(_cupella_ext, m) {
             throw std::invalid_argument("fit_rt_conv: global_feats must have at least 1 column");
         if (epochs < 1)
             throw std::invalid_argument("fit_rt_conv: epochs must be >= 1");
-        if ((mod_pos.has_value() != mod_type.has_value()) || (mod_pos && (mod_pos->ndim() != 2 || mod_pos->shape(0) != n || mod_pos->shape(1) != 2 || mod_type->ndim() != 2 || mod_type->shape(0) != n || mod_type->shape(1) != 2)))
-            throw std::invalid_argument("fit_rt_conv: mod arrays must be n x 2");
-        const rt_net::TokenBank bank = rt_net::TokenBank::build(seqs, mod_pos ? mod_pos->data() : nullptr, mod_type ? mod_type->data() : nullptr);
+        int mcols = 0;
+        if (mod_pos.has_value() != mod_type.has_value())
+            throw std::invalid_argument("fit_rt_conv: mod_pos and mod_type must both be given or both None");
+        if (mod_pos) {
+            if (mod_pos->ndim() != 2 || mod_pos->shape(0) != n || mod_type->ndim() != 2 || mod_type->shape(0) != n || mod_pos->shape(1) != mod_type->shape(1))
+                throw std::invalid_argument("fit_rt_conv: mod arrays must be n x k");
+            mcols = static_cast<int>(mod_pos->shape(1));
+        }
+        const uint64_t nt_mask = nterm_mod_mask.value_or(0ULL);
+        const bool has_nt = nterm_mod_mask.has_value();
+        const rt_net::TokenBank bank = rt_net::TokenBank::build(
+            seqs, mod_pos ? mod_pos->data() : nullptr, mod_type ? mod_type->data() : nullptr, mcols, nt_mask, has_nt);
         const int n_global = static_cast<int>(global_feats.shape(1));
         rt_net::RtConvModel mdl;
         { py::gil_scoped_release rel; mdl = rt_net::fit_rt_conv(bank, global_feats.data(), n_global, target.data(), start.data(), held.data(), epochs, n_threads); }
+        mdl.nterm_mod_mask = nt_mask;
+        mdl.has_nterm_mask = has_nt;
         return mdl;
     }, py::arg("sequences"), py::arg("global_feats"), py::arg("target"), py::arg("start"), py::arg("held"),
-       py::arg("mod_pos").none(true) = py::none(), py::arg("mod_type").none(true) = py::none(), py::arg("epochs") = 16, py::arg("n_threads") = 1);
+       py::arg("mod_pos").none(true) = py::none(), py::arg("mod_type").none(true) = py::none(),
+       py::arg("epochs") = 16, py::arg("n_threads") = 1, py::arg("nterm_mod_mask").none(true) = py::none());
 
     // Exposes analytical vs finite-difference check for tests.
     m.def("_rt_conv_grad_check", [](const std::string& seq, ArrC<float> g_raw, double eps) {
@@ -3192,6 +3545,7 @@ PYBIND11_MODULE(_cupella_ext, m) {
         .def_property_readonly("fitted", [](const Evidence& e) { return vec_to_np(e.fitted); })
         .def_property_readonly("lot", [](const Evidence& e) { return vec_to_np(e.lot); })
         .def("part", [](const Evidence& e, py::array_t<int32_t, py::array::c_style | py::array::forcecast> columns) { return part_of(e, columns.data(), columns.size()); }, py::arg("columns"))
+        .def("drop_training_scratch", [](Evidence& e) { e.fitted.clear(); e.fitted.shrink_to_fit(); e.lot.clear(); e.lot.shrink_to_fit(); })
         .def("score", [](const Evidence& e, py::array_t<float, py::array::c_style | py::array::forcecast> base, py::array_t<float, py::array::c_style | py::array::forcecast> more, py::array_t<int32_t, py::array::c_style | py::array::forcecast> index, int n_threads) {
             const auto mv = validate_hgb_matrices(base, more, "Evidence.score");
             validate_hgb_row_idx(index, mv.n_rows, false, "index", "Evidence.score");
@@ -3275,12 +3629,12 @@ PYBIND11_MODULE(_cupella_ext, m) {
         const char* sbuf = (seq_off.size() > 1 && sbuf_len > 0) ? sbuf_raw : nullptr;
         const int32_t* soff = (sbuf != nullptr) ? seq_off.data() : nullptr;
         const uint8_t* ux = (lib_use_xby.size() == n_lib && sbuf != nullptr) ? lib_use_xby.data() : nullptr;
-        std::vector<PackedDiaHits> chunks;
+        SpilledDiaChunks chunks;
         {
             py::gil_scoped_release rel;
             std::optional<PromiseGate> gate;
             if (promise != nullptr) gate.emplace(*promise, ms2_tol_ppm, ms1_sig_ppm);
-            chunks = score_dia_all_strips_packed(
+            chunks = score_dia_all_strips_spilled(
                 ridx, strip_prec_off.data(), strip_prec_ids.data(),
                 lib_prec_mz.data(), lib_prec_charge.data(),
                 lib_rt_lo.data(), lib_rt_hi.data(),
@@ -3291,7 +3645,7 @@ PYBIND11_MODULE(_cupella_ext, m) {
                 min_frag_hits, ms1_sig_ppm, ms2_sig_ppm, mob0, mob1, mobility_sigma, mobility_slice, gate ? &*gate : nullptr
             );
         }
-        return packed_chunks_to_dict(chunks, n_threads);
+        return spilled_chunks_to_dict(chunks, n_threads);
     }, py::arg("ridx"), py::arg("strip_prec_off"), py::arg("strip_prec_ids"),
        py::arg("lib_prec_mz"), py::arg("lib_prec_charge"), py::arg("lib_rt_lo"), py::arg("lib_rt_hi"),
        py::arg("lib_frag_off"), py::arg("lib_frag_mz"), py::arg("lib_frag_int"),
@@ -3300,6 +3654,73 @@ PYBIND11_MODULE(_cupella_ext, m) {
        py::arg("lib_pair_id"), py::arg("seq_buf"), py::arg("seq_off"), py::arg("lib_use_xby"),
        py::arg("run_nnls"), py::arg("lib_pred_rt"), py::arg("rt_sigma"), py::arg("min_frag_hits"),
        py::arg("ms1_sig_ppm"), py::arg("ms2_sig_ppm"), py::arg("mobility_lo") = py::none(), py::arg("mobility_hi") = py::none(), py::arg("mobility_sigma") = 0.0, py::arg("mobility_slice") = 0.0, py::arg("promise") = py::none());
+
+    py::class_<SpilledDiaChunks>(m, "SpilledDiaChunks")
+        .def_property_readonly("total_rows", &SpilledDiaChunks::total_rows)
+        .def("close", &SpilledDiaChunks::close_spill);
+
+    m.def("score_dia_all_strips_to_spill", [](
+        const DiaRunIndex& ridx,
+        py::array_t<int64_t, py::array::c_style | py::array::forcecast> strip_prec_off,
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> strip_prec_ids,
+        py::array_t<double, py::array::c_style | py::array::forcecast> lib_prec_mz,
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> lib_prec_charge,
+        py::array_t<float, py::array::c_style | py::array::forcecast> lib_rt_lo,
+        py::array_t<float, py::array::c_style | py::array::forcecast> lib_rt_hi,
+        py::array_t<int64_t, py::array::c_style | py::array::forcecast> lib_frag_off,
+        py::array_t<double, py::array::c_style | py::array::forcecast> lib_frag_mz,
+        py::array_t<float, py::array::c_style | py::array::forcecast> lib_frag_int,
+        double ms2_tol_ppm, double ms2_shift_ppm,
+        double ms1_tol_ppm, double ms1_shift_ppm,
+        double sigma_scans, int top_p, int n_threads, double raw_pick_mix,
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> lib_pair_id,
+        py::bytes seq_buf,
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> seq_off,
+        py::array_t<uint8_t, py::array::c_style | py::array::forcecast> lib_use_xby,
+        bool run_nnls,
+        py::array_t<float, py::array::c_style | py::array::forcecast> lib_pred_rt,
+        double rt_sigma, int min_frag_hits, double ms1_sig_ppm, double ms2_sig_ppm,
+        std::optional<py::array_t<float, py::array::c_style | py::array::forcecast>> mobility_lo, std::optional<py::array_t<float, py::array::c_style | py::array::forcecast>> mobility_hi, double mobility_sigma, double mobility_slice,
+        const Promise* promise
+    ) {
+        const int64_t n_lib = static_cast<int64_t>(lib_prec_mz.size());
+        if (promise != nullptr && static_cast<int64_t>(promise->judge_of.size()) != n_lib) throw std::invalid_argument("promise: one judge per library entry");
+        if (mobility_lo.has_value() != mobility_hi.has_value() || (mobility_lo && (mobility_lo->size() != n_lib || mobility_hi->size() != n_lib)))
+            throw std::invalid_argument("mobility windows: one lower and one upper end per library entry");
+        const float* mob0 = mobility_lo ? mobility_lo->data() : nullptr;
+        const float* mob1 = mobility_hi ? mobility_hi->data() : nullptr;
+        const int32_t* ppid = (lib_pair_id.size() == n_lib) ? lib_pair_id.data() : nullptr;
+        const float* pprt = (lib_pred_rt.size() == n_lib) ? lib_pred_rt.data() : nullptr;
+        char* sbuf_raw = nullptr; py::ssize_t sbuf_len = 0;
+        PYBIND11_BYTES_AS_STRING_AND_SIZE(seq_buf.ptr(), &sbuf_raw, &sbuf_len);
+        const char* sbuf = (seq_off.size() > 1 && sbuf_len > 0) ? sbuf_raw : nullptr;
+        const int32_t* soff = (sbuf != nullptr) ? seq_off.data() : nullptr;
+        const uint8_t* ux = (lib_use_xby.size() == n_lib && sbuf != nullptr) ? lib_use_xby.data() : nullptr;
+        py::gil_scoped_release rel;
+        std::optional<PromiseGate> gate;
+        if (promise != nullptr) gate.emplace(*promise, ms2_tol_ppm, ms1_sig_ppm);
+        return score_dia_all_strips_spilled(
+            ridx, strip_prec_off.data(), strip_prec_ids.data(),
+            lib_prec_mz.data(), lib_prec_charge.data(),
+            lib_rt_lo.data(), lib_rt_hi.data(),
+            lib_frag_off.data(), lib_frag_mz.data(), lib_frag_int.data(),
+            ms2_tol_ppm, ms2_shift_ppm, ms1_tol_ppm, ms1_shift_ppm,
+            sigma_scans, top_p, n_threads, raw_pick_mix,
+            ppid, sbuf, soff, ux, run_nnls, pprt, rt_sigma,
+            min_frag_hits, ms1_sig_ppm, ms2_sig_ppm, mob0, mob1, mobility_sigma, mobility_slice, gate ? &*gate : nullptr
+        );
+    }, py::arg("ridx"), py::arg("strip_prec_off"), py::arg("strip_prec_ids"),
+       py::arg("lib_prec_mz"), py::arg("lib_prec_charge"), py::arg("lib_rt_lo"), py::arg("lib_rt_hi"),
+       py::arg("lib_frag_off"), py::arg("lib_frag_mz"), py::arg("lib_frag_int"),
+       py::arg("ms2_tol_ppm"), py::arg("ms2_shift_ppm"), py::arg("ms1_tol_ppm"), py::arg("ms1_shift_ppm"),
+       py::arg("sigma_scans"), py::arg("top_p"), py::arg("n_threads"), py::arg("raw_pick_mix"),
+       py::arg("lib_pair_id"), py::arg("seq_buf"), py::arg("seq_off"), py::arg("lib_use_xby"),
+       py::arg("run_nnls"), py::arg("lib_pred_rt"), py::arg("rt_sigma"), py::arg("min_frag_hits"),
+       py::arg("ms1_sig_ppm"), py::arg("ms2_sig_ppm"), py::arg("mobility_lo") = py::none(), py::arg("mobility_hi") = py::none(), py::arg("mobility_sigma") = 0.0, py::arg("mobility_slice") = 0.0, py::arg("promise") = py::none());
+
+    m.def("materialize_dia_spill", [](SpilledDiaChunks& sc, int n_threads, int max_per_prec) {
+        return spilled_chunks_to_dict(sc, n_threads, max_per_prec);
+    }, py::arg("spill"), py::arg("n_threads") = 1, py::arg("max_per_prec") = 0);
 
     m.def("predict_dia_rt", [](
         py::array_t<double, py::array::c_style | py::array::forcecast> irt,
@@ -3390,6 +3811,30 @@ PYBIND11_MODULE(_cupella_ext, m) {
             vec_to_np(mdl.is_leaf), vec_to_np(mdl.miss_left), mdl.baseline
         );
     }, py::arg("X_base"), py::arg("X_dyn"), py::arg("fit_idx"), py::arg("y_fit"), py::arg("col_map"), py::arg("max_iter"), py::arg("lr"), py::arg("l2_reg"), py::arg("max_depth"), py::arg("max_leaf_nodes"), py::arg("min_samples_leaf"), py::arg("seed"), py::arg("n_threads"), py::arg("start") = py::none(), py::arg("columns") = 1.0, py::arg("weight") = py::none(), py::arg("start_is_compact") = false);
+
+    m.def("form_signatures", [](ArrC<int32_t> pair, ArrC<uint8_t> kind) {
+        if (kind.ndim() != 2 || kind.shape(0) != pair.size())
+            throw std::invalid_argument("form_signatures: shape mismatch");
+        const size_t n = static_cast<size_t>(pair.size());
+        const size_t k = static_cast<size_t>(kind.shape(1));
+        py::array_t<int64_t> out(static_cast<py::ssize_t>(n));
+        int64_t* dst = out.mutable_data();
+        const int32_t* pp = pair.data();
+        const uint8_t* kk = kind.data();
+        for (size_t i = 0; i < n; ++i) {
+            Peptidoform pf{};
+            pf.pair_id = pp[i];
+            const size_t c = std::min<size_t>(k, Peptidoform::kMaxMods);
+            uint8_t nm = 0;
+            for (size_t j = 0; j < c; ++j) {
+                const uint8_t v = kk[i * k + j];
+                if (v != 0) pf.mod_type[nm++] = v;
+            }
+            pf.n_mods = nm;
+            dst[i] = form_signature(pf);
+        }
+        return out;
+    }, py::arg("pair"), py::arg("kind"));
 
     m.def("fit_evidence", [](py::array_t<float, py::array::c_style | py::array::forcecast> base, py::array_t<float, py::array::c_style | py::array::forcecast> more, py::array_t<int32_t, py::array::c_style | py::array::forcecast> index,
                              py::array_t<float, py::array::c_style | py::array::forcecast> right, py::array_t<int32_t, py::array::c_style | py::array::forcecast> columns, const Evidence* like, int n_threads) {

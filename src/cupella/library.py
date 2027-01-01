@@ -165,7 +165,7 @@ class SpectralLibrary:
     frag_mz: np.ndarray          # (n_frag,) float64
     frag_int: np.ndarray         # (n_frag,) float32
     direct: Any = None           # per run, what its search without a library found for the entries (own_library.DirectEvidence)
-    stratum: np.ndarray | None = None  # pair-symmetric (semi << 24) | var_mod_mask per entry for subgroup FDR
+    stratum: np.ndarray | None = None  # pair-symmetric (semi << 32) | sorted_multiset_sig32 per entry for subgroup FDR
     frag_code: np.ndarray | None = None  # optional (n_frag,) int32 ion codes (type*10000 + z*1000 + num)
     displaced: np.ndarray | None = None  # (n_prec,) bool: decoy that keeps the peptide of its target and displaces the modification or the precursor
     frag_own: np.ndarray | None = None  # (n_frag,) bool: the unmodified peptide does not have this fragment
@@ -390,7 +390,7 @@ def load_tsv_library(
 
     if c_ftype is not None and c_fnum is not None:
         # Fragments of a single residue: every peptide that ends alike shows them, but no decoy.
-        single = pd.Series(cols[c_ftype]).astype(str).str[:1].str.lower().isin(["b", "y"]).to_numpy() & (pd.to_numeric(pd.Series(cols[c_fnum]), errors="coerce") == 1).to_numpy()
+        single = pd.Series(cols[c_ftype]).astype(str).str[:1].str.lower().isin(["b", "y"]).to_numpy(dtype=bool, na_value=False) & (pd.to_numeric(pd.Series(cols[c_fnum]), errors="coerce") == 1).to_numpy(dtype=bool, na_value=False)
         cols = {k: v[~single] for k, v in cols.items()} if single.any() else cols
         n_rows -= int(single.sum())
         if n_rows == 0:

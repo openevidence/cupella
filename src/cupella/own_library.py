@@ -20,7 +20,7 @@ from . import _cupella_ext as ext
 from .calibration import MassCalibration, OofRtModel, calibrate_dda_mass, estimate_precursor_tolerance, fit_error_core
 from .fdr import _decoy_share, assign_group_folds, sequence_cv_group_ids
 from .library import MASS_PROTON, SpectralLibrary
-from .mixture import mod_kind, model_folds
+from .mixture import hits_mod_arrays, mod_kind, model_folds
 from .mobility import mobility_index
 
 N_IONS = 12                     # per library entry (matches 12-ion DIA SIMD layout)
@@ -61,8 +61,9 @@ def mixture_calibration(
         sig_use = max(0.5, sigma)
         tol_use = estimate_precursor_tolerance(hits, shift, sig_use, wide_precursor)
         cal = dataclasses.replace(cal, pre_shift_ppm=shift, pre_sigma_ppm=sig_use, pre_tol_ppm=tol_use)
-    code = np.column_stack([hits["mod_type0"], hits["mod_type1"]])[anchor].astype(np.int64)
-    pos = np.where(code > 0, np.column_stack([hits["mod_pos0"], hits["mod_pos1"]])[anchor].astype(np.int64), -1)
+    _mp_mc, _mt_mc = hits_mod_arrays(hits)
+    code = _mt_mc[anchor].astype(np.int64)
+    pos = np.where(code > 0, _mp_mc[anchor].astype(np.int64), -1)
     anch_seqs = [hits["_hit_seq"][i] for i in np.flatnonzero(anchor).tolist()] if "_hit_seq" in hits else db.get_sequences(hits["seq_idx"][anchor].tolist())
     table = ext.MatchTable(hits["spec_idx"][anchor].tolist(), anch_seqs, hits["charge"][anchor].tolist(), pos.astype(np.int16), mod_masses[code])
     at, error = ext.fragment_mass_errors(run, table, masses, wide_ppm, wide_da)
@@ -109,22 +110,34 @@ def elution_width(profile: np.ndarray) -> float:
 
 
 def mod_signature(kind: np.ndarray) -> np.ndarray:
-    """Order-independent 16-bit signature of up to two modification kinds per peptidoform (0 means unmodified)."""
-    kind = mod_kind(kind)
-    k0 = np.minimum(kind[:, 0], kind[:, 1]).astype(np.int64)
-    k1 = np.maximum(kind[:, 0], kind[:, 1]).astype(np.int64)
-    return (k0 << 8) | k1
+    """Order-independent bijective 32-bit sorted-multiset signature for up to 8 mods per peptidoform (4 bits/mod)."""
+    mk = np.minimum(mod_kind(kind), 15).astype(np.int64)
+    if mk.ndim == 1:
+        mk = mk[:, None]
+    if mk.shape[0] == 0:
+        return np.zeros(0, dtype=np.int64)
+    k_cols = min(8, mk.shape[1])
+    s = np.sort(mk[:, :k_cols], axis=1)
+    sig = np.zeros(mk.shape[0], dtype=np.int64)
+    for c in range(k_cols):
+        v = s[:, c]
+        sig = np.where(v > 0, (sig << 4) | v, sig)
+    return sig
 
 
 def signature_strata(form: np.ndarray) -> np.ndarray:
-    """Modification part of `peptidoform_strata` of `form_signatures`."""
-    kind = np.column_stack([(form >> 8) & 0xFF, form & 0xFF]).astype(np.int64)
+    """Modification part of `peptidoform_strata` of `form_signatures` (exact multiset identity)."""
+    if form.size == 0:
+        return np.zeros(0, dtype=np.int64)
+    sig32 = form.astype(np.int64) & 0xFFFFFFFF
+    cols = [(sig32 >> (4 * c)) & 0xF for c in range(8)]
+    kind = np.column_stack(cols).astype(np.int64)
     return peptidoform_strata(np.zeros(form.size, dtype=np.uint8), kind)
 
 
 def form_signatures(pair: np.ndarray, kind: np.ndarray) -> np.ndarray:
-    """Unique 64-bit key per (pair_id, modification composition)."""
-    return (pair.astype(np.int64) << 16) | mod_signature(kind)
+    """Monotone bijective 60-bit key `(pair_id << 32) | mod_sig32` matching C++ `form_signature` bit-for-bit."""
+    return (pair.astype(np.int64) << 32) | mod_signature(kind)
 
 
 def _format_mod_seq(
@@ -164,13 +177,13 @@ def _format_mod_seq(
 
 
 def already_met(won: np.ndarray, form: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """What the direct search tells about each of the given `form_signatures`: at which charges (columns 0 to 4) it won envelopes,
+    """What the direct search tells about each of the given `form_signatures`: at which charges (columns 0 to 6) it won envelopes,
     and whether its peptide won some in another form. `won` holds form << 3 | charge of every envelope that the target of a
     pair or one of its decoys won, so what is met says nothing about which of them is the target."""
     forms = np.unique(won >> 3)
-    peptide = form >> 16
-    n_forms = np.searchsorted(forms, (peptide + 1) << 16) - np.searchsorted(forms, peptide << 16)
-    return np.isin((form[:, None] << 3) | np.arange(5), won), n_forms > np.isin(form, forms)
+    peptide = form >> 32
+    n_forms = np.searchsorted(forms, (peptide + 1) << 32) - np.searchsorted(forms, peptide << 32)
+    return np.isin((form[:, None] << 3) | np.arange(7), won), n_forms > np.isin(form, forms)
 
 
 def complete_groups(db: Any, m: int, wanted: np.ndarray | None = None, n_threads: int = 1) -> list[np.ndarray]:
@@ -184,14 +197,13 @@ def complete_groups(db: Any, m: int, wanted: np.ndarray | None = None, n_threads
         return []
     _, pair, rank, _, _, _, _, pos, kind = db.peptidoforms_at(rows)
     key, seat = form_signatures(pair, kind), rank + m * (kind > 63).any(axis=1)
-    order = np.lexsort((pos[:, 1], pos[:, 0], seat, key))
+    order = np.lexsort((*pos[:, ::-1].T, seat, key))
     rows, key, seat = rows[order], key[order], seat[order]
-    member = key * (2 * m + 1) + seat
-    first = np.flatnonzero(np.concatenate(([True], member[1:] != member[:-1])))
+    first = np.flatnonzero(np.concatenate(([True], (key[1:] != key[:-1]) | (seat[1:] != seat[:-1]))))
     size = np.diff(np.concatenate((first, [rows.size])))
     block = np.flatnonzero(np.concatenate(([True], key[first[1:]] != key[first[:-1]])))
     n_members = np.diff(np.concatenate((block, [first.size])))
-    needed = np.where((key[first[block]] & 0xFFFF) > 0, 2 * m + 1, m + 1)
+    needed = np.where((key[first[block]] & 0xFFFFFFFF) > 0, 2 * m + 1, m + 1)
     groups = []
     for width in (m + 1, 2 * m + 1):
         at = block[(n_members == width) & (needed == width)]
@@ -206,12 +218,12 @@ def complete_groups(db: Any, m: int, wanted: np.ndarray | None = None, n_threads
 
 
 def peptidoform_strata(semi: np.ndarray, kind: np.ndarray) -> np.ndarray:
-    """Pair-symmetric structural stratum `(semi << 24) | var_mod_bitmask` (`Phospho` 2 and `pAla` 3 share bit 1)."""
-    s32 = semi.astype(np.int32)
-    eff = np.where(kind == 3, 2, kind).astype(np.int32)
-    b0 = np.where(eff[:, 0] > 0, np.left_shift(1, np.minimum(eff[:, 0] - 1, 22)), 0)
-    b1 = np.where(eff[:, 1] > 0, np.left_shift(1, np.minimum(eff[:, 1] - 1, 22)), 0)
-    return ((s32 << 24) | b0 | b1).astype(np.int32)
+    """Unified pair-symmetric structural stratum `(semi << 32) | sorted_multiset_sig32` across all DDA and DIA paths.
+    Phospho (2) and pAla (3) share kind 2; multiplicity is preserved bijectively (1P != 2P != 3P != 1P+1Ox)."""
+    s64 = semi.astype(np.int64)
+    mk = mod_kind(kind)
+    eff = np.where(mk == 3, 2, mk)
+    return ((s64 << 32) | mod_signature(eff)).astype(np.int64)
 
 
 def look_again_at_modified(
@@ -228,14 +240,14 @@ def look_again_at_modified(
     nothing and can overrule the scores, another starts from what the scores say and can only add to it, which is safer where
     a run has few modified forms; the mean of both, cross-fitted over families, puts the modified forms in a new order. The
     k-th form of this order takes the k-th best score that modified forms had, which keeps scores comparable between all forms."""
-    rows = np.flatnonzero((group & 0xFFFFFF) != 0)
+    rows = np.flatnonzero((group & 0xFFFFFFFF) != 0)
     rows = np.sort(rows[np.argsort(-score[rows], kind="stable")[:_LOOK_ROWS]])
     fold = assign_group_folds(family[rows])
     y = is_target[rows].astype(np.float32)
     if rows.size == 0 or any(min(y[fold != f].sum(), (1.0 - y[fold != f]).sum()) < 100 or not (fold == f).any() for f in range(3)):
         return score
     owner = np.unique(family, return_inverse=True)[1].astype(np.int64) * (int(peptide.max()) + 1) + peptide
-    plain = np.flatnonzero((group & 0xFFFFFF) == 0)
+    plain = np.flatnonzero((group & 0xFFFFFFFF) == 0)
     plain = plain[np.lexsort((minute[plain], -score[plain], owner[plain]))]
     plain = plain[np.concatenate(([True], owner[plain[1:]] != owner[plain[:-1]]))] if plain.size else plain
     at = np.minimum(np.searchsorted(owner[plain], owner[rows]), max(0, plain.size - 1))
@@ -270,17 +282,53 @@ def look_again_at_modified(
 
 
 def form_keys(pair: np.ndarray, rank: np.ndarray, pos: np.ndarray, kind: np.ndarray, charge: np.ndarray, size: int) -> np.ndarray:
-    """One integer per (member of a pair, modifications, charge). `pos` and `kind` are rows x 2; kind 0: none."""
+    """One deterministic, row-independent int64 key per (member of a pair, modifications, charge) for any `pos`/`kind` width (rows x k).
+
+    Bit 62 == 0: exact inline bit-pack for k <= 2 mods and base_id < 2**29 (bit-identical to legacy keys).
+    Bit 62 == 1: 59-bit splitmix/FNV hash of (base_id, pos, kind) ONLY with 3-bit charge in bits 0..2,
+    so `key >> 3` is strictly charge-invariant and inline/overflow namespaces are disjoint for all k = 0..8.
+    """
     z64 = charge.astype(np.int64)
     if z64.size and bool(np.any((z64 < 0) | (z64 >= 8))):
         raise ValueError("form_keys: charge must lie in [0, 7]")
-    key = pair.astype(np.int64) * size + rank.astype(np.int64)
-    if key.size and bool(np.any((key < 0) | (key >= (1 << 30)))):
-        raise ValueError("form_keys: pair * size + rank exceeds 30-bit capacity")
-    for k in (0, 1):
-        used = kind[:, k] > 0
-        key = (key << 15) | np.where(used, (pos[:, k].astype(np.int64) + 1) << 8 | kind[:, k].astype(np.int64), 0)
-    return (key << 3) | z64
+    base_id = pair.astype(np.int64) * size + rank.astype(np.int64)
+    if base_id.size and bool(np.any(base_id < 0)):
+        raise ValueError("form_keys: pair * size + rank must be non-negative")
+    n_cols = int(kind.shape[1]) if kind.ndim == 2 else 0
+    inline = base_id < (1 << 29)
+    if n_cols > 2:
+        inline = inline & np.all(kind[:, 2:] == 0, axis=1)
+
+    def _pack_inline(b: np.ndarray, p: np.ndarray, kd: np.ndarray, z: np.ndarray) -> np.ndarray:
+        key = b
+        for k in range(min(2, n_cols)):
+            used = kd[:, k] > 0
+            key = (key << 15) | np.where(used, ((p[:, k].astype(np.int64) + 1) << 8) | kd[:, k].astype(np.int64), 0)
+        if n_cols < 2:
+            key = key << (15 * (2 - n_cols))
+        return (key << 3) | z
+
+    if bool(inline.all()):
+        return _pack_inline(base_id, pos, kind, z64)
+
+    out = np.empty(base_id.size, dtype=np.int64)
+    if bool(inline.any()):
+        out[inline] = _pack_inline(base_id[inline], pos[inline], kind[inline], z64[inline])
+    ov = ~inline
+    b_ov, p_ov, k_ov, z_ov = base_id[ov], pos[ov], kind[ov], z64[ov]
+    h = np.full(b_ov.size, np.uint64(14695981039346656037), dtype=np.uint64)
+    prime = np.uint64(1099511628211)
+    h = (h ^ b_ov.astype(np.uint64)) * prime
+    for k in range(n_cols):
+        used = k_ov[:, k] > 0
+        tok = np.where(used, ((p_ov[:, k].astype(np.uint64) + np.uint64(1)) << np.uint64(8)) | k_ov[:, k].astype(np.uint64), np.uint64(0))
+        h = np.where(used, (h ^ tok) * prime, h)
+    h ^= h >> np.uint64(30); h *= np.uint64(0xbf58476d1ce4e5b9)
+    h ^= h >> np.uint64(27); h *= np.uint64(0x94d049bb133111eb)
+    h ^= h >> np.uint64(31)
+    mask59 = np.uint64((1 << 59) - 1)
+    out[ov] = ((np.uint64(1) << np.uint64(62)) | ((h & mask59) << np.uint64(3)) | z_ov.astype(np.uint64)).astype(np.int64)
+    return out
 
 
 class DirectEvidence:
@@ -436,7 +484,7 @@ def other_windows(mz: np.ndarray, charge: np.ndarray, windows: np.ndarray, m: in
         t, z, w = mz[rows], charge[rows], w[rows]
         at = t + np.rint((lo[w] + depth[rows] * (hi[w] - lo[w]) - t) * z / MASS_COMB) * MASS_COMB / z
         free = apart(t, at) & (at >= lo[0]) & (at < reach[-1])
-        for other in range(1, 5):
+        for other in range(1, 7):
             free &= (z == other) | apart(mass[rows] / other + MASS_PROTON, at)
         take(rows, at, free)
     teeth = 5
@@ -528,13 +576,19 @@ def predicted_library(
     ox_e = (_mk_e == 1).sum(axis=1).astype(np.int32)
     ph_e = np.isin(_mk_e, phos_codes).sum(axis=1).astype(np.int32)
     _n_ex_need = max(retention.n_extra_mods, 0 if mobility is None else mobility.n_extra_mods)
+    _mp_e_all = pos[entry]
+    _sites_map = cvar_sites or {}
     if _n_ex_need > 0:
-        _mp_e = pos[entry]
         _ex_codes_e = [k for k in range(4, min(64, len(mod_masses))) if float(mod_masses[k]) != 0.0 and k not in phos_codes]
         _ex_cols_e: list[np.ndarray] = []
         for _kc in _ex_codes_e:
-            _ex_cols_e.append(((_mk_e == _kc) & (_mp_e == 0)).sum(axis=1).astype(np.float64))
-            _ex_cols_e.append(((_mk_e == _kc) & (_mp_e > 0)).sum(axis=1).astype(np.float64))
+            _is_nt = _sites_map.get(_kc, 0) in (1, 3)
+            if _is_nt:
+                _ex_cols_e.append(((_mk_e == _kc) & (_mp_e_all == 0)).sum(axis=1).astype(np.float64))
+                _ex_cols_e.append(np.zeros(entry.size, dtype=np.float64))
+            else:
+                _ex_cols_e.append(np.zeros(entry.size, dtype=np.float64))
+                _ex_cols_e.append((_mk_e == _kc).sum(axis=1).astype(np.float64))
         extra_e = np.column_stack(_ex_cols_e) if _ex_cols_e else None
     else:
         extra_e = None
@@ -546,14 +600,20 @@ def predicted_library(
         u_irts = np.asarray(ext.analytical_irts(u_seqs))
         idx_part = u_irts[inv_si]
         ex_part = None if extra_e is None else extra_e[part]
+        mp_part = np.ascontiguousarray(_mp_e_all[part], dtype=np.int16)
+        mt_part = np.ascontiguousarray(_mk_e[part], dtype=np.uint8)
+        u_feats = ext.featurize_peptides_rt(u_seqs, n_threads)
+        u_ends = ext.terminal_hydrophobicity(u_seqs)
         times[part] = retention.predict(
-            ext.featurize_peptides_rt(u_seqs, n_threads), ext.terminal_hydrophobicity(u_seqs), inv_si, idx_part,
-            ox_e[part], ph_e[part], all_charge[part], folds_e[part], n_threads, sequences=u_seqs, extra_mods=ex_part,
+            u_feats, u_ends, inv_si, idx_part,
+            ox_e[part], ph_e[part], all_charge[part], folds_e[part], n_threads,
+            sequences=u_seqs, extra_mods=ex_part, mod_pos=mp_part, mod_type=mt_part,
         ) if retention.valid else idx_part
         if mobility is not None and mobilities is not None:
             mobilities[part] = 1e-3 * mobility.predict(
-                ext.featurize_peptides_rt(u_seqs, n_threads), ext.terminal_hydrophobicity(u_seqs), inv_si, mobility_index(mass[entry[part]], all_charge[part]),
-                ox_e[part], ph_e[part], all_charge[part], folds_e[part], n_threads, sequences=u_seqs, extra_mods=ex_part,
+                u_feats, u_ends, inv_si, mobility_index(mass[entry[part]], all_charge[part]),
+                ox_e[part], ph_e[part], all_charge[part], folds_e[part], n_threads,
+                sequences=u_seqs, extra_mods=ex_part, mod_pos=mp_part, mod_type=mt_part,
             )
 
     offset, protein = db.pep_prot_csr()
