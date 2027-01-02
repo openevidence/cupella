@@ -919,7 +919,8 @@ class _DdaDatabase:
         for _mc, _st in self.var_mod_sites.items():
             if _st in (1, 3) and _mc < 64:
                 self.nterm_mod_mask |= (1 << _mc)
-        _mv_req = 2 if max_mods is None else max(0, min(8, int(max_mods)))
+        _mv_val = _validate_max_mods(max_mods)
+        _mv_req = 2 if _mv_val is None else _mv_val
         max_var = _mv_req if (ox_m or phos or pala or cvar) else 0
         self._args = (
             names, seqs, min_len, max_len, max_missed, _N_DECOYS_PER_TARGET,
@@ -3327,25 +3328,51 @@ def _library_of_runs(
         mobility = mobility if mobility.valid else None
     frag_win = (max(200.0, models.mz_lo), min(1800.0, models.mz_hi))
     shown = np.unique(np.concatenate([peptidoform_strata(np.zeros(len(found), dtype=np.uint8), _mk_lr), [0]]))
+    _eff_lr = np.minimum(np.where(_mk_lr == 3, 2, _mk_lr), 15)
+    proven_types = {int(x) for x in np.unique(_eff_lr[_eff_lr > 0]).tolist()}
+
+    def _allowed_by_proven(sigs: np.ndarray) -> np.ndarray:
+        if sigs.size == 0:
+            return np.zeros(0, dtype=bool)
+        sig32 = sigs.astype(np.int64) & 0xFFFFFFFF
+        if not proven_types:
+            return sig32 == 0
+        mask = 1  # nibble 0 (unmodified) is always allowed
+        for _t in proven_types:
+            if 1 <= _t <= 15:
+                mask |= 1 << _t
+        ok = np.ones(sig32.size, dtype=bool)
+        for _c in range(8):
+            nib = (sig32 >> (4 * _c)) & 0xF
+            nib = np.where(nib == 3, 2, nib)
+            ok &= ((mask >> nib) & 1) != 0
+        return ok
+
     wins = _union([s.wins for s in searches])
-    wins = wins[np.isin(signature_strata(wins >> 3), shown)]
+    wins = wins[_allowed_by_proven(wins >> 3)]
     whole = np.unique(found["pair_id"].to_numpy(dtype=np.int64)[(kinds == 0).all(axis=1)])
-    every_plain = database.n_shards == 1 and enz_code not in (1, 5)
+    every_plain = enz_code not in (1, 5)
     lib_chunks: list[SpectralLibrary] = []
     n_plain, n_groups = 0, 0
     of_part, number = database._pair_ids.inverse() if database.n_shards > 1 else (np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int64))
+    next_unseen_pair = int(of_part.size)
     for shard in range(database.n_shards):
         won, known = wins, whole
         if database.n_shards > 1:
             won, known = wins[of_part[wins >> 35] == shard], number[whole[of_part[whole] == shard]]
             won = (number[won >> 35] << 35) | (won & 0x7FFFFFFFF)
-            if won.size == 0:
+            if not every_plain and won.size == 0 and known.size == 0:
                 continue
         part = database.open_shard(shard)
         pairs = np.arange(int(part.n_pairs), dtype=np.int64)
         if database.n_shards > 1:
             pairs = np.full(int(part.n_pairs), -1, dtype=np.int64)
             pairs[number[of_part == shard]] = np.flatnonzero(of_part == shard)
+            unseen = pairs < 0
+            n_unseen = int(unseen.sum())
+            if n_unseen:
+                pairs[unseen] = np.arange(next_unseen_pair, next_unseen_pair + n_unseen, dtype=np.int64)
+                next_unseen_pair += n_unseen
         form, missed = part.target_forms()
         mods = form & 0xFFFFFFFF            # 0: none, 1: one methionine oxidized
         always = np.unique(form[(every_plain & (missed == 0) & (mods <= 1)) | ((mods > 0) & np.isin(form >> 32, known))])
@@ -4809,6 +4836,18 @@ def _validate_decoy_seed(decoy_seed: int) -> int:
     return seed_i
 
 
+def _validate_max_mods(max_mods: int | None) -> int | None:
+    """Validate max_mods strictly in [0, 8] (or None for default 2); reject out-of-range values upfront."""
+    if max_mods is None:
+        return None
+    if isinstance(max_mods, bool) or not isinstance(max_mods, (int, np.integer)):
+        raise ValueError(f"max_mods must be between 0 and 8, got {max_mods!r}")
+    mv = int(max_mods)
+    if mv < 0 or mv > 8:
+        raise ValueError(f"max_mods must be between 0 and 8, got {mv}")
+    return mv
+
+
 def _resolve_n_threads(threads: int | None) -> int:
     """Resolve CPU thread count: explicit threads > OMP_NUM_THREADS > available CPU affinity/count (no 16-core cap)."""
     if threads is not None:
@@ -4853,6 +4892,7 @@ def search(
     """
     if not (0.0 < fdr < 1.0) or not (0.0 < flr < 1.0):
         raise ValueError("fdr and flr must lie strictly in (0, 1)")
+    max_mods = _validate_max_mods(max_mods)
     if isinstance(spectra, (str, Path)):
         paths = [Path(spectra)]
     else:

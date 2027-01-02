@@ -165,6 +165,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if args.out == "-":
                 raise ValueError("search --out must be an output directory path, not '-'")
+            if args.max_mods is not None and not (0 <= args.max_mods <= 8):
+                raise ValueError(f"max_mods must be between 0 and 8, got {args.max_mods}")
             if args.export:
                 parse_export_formats(args.export)
             if args.h5ad and importlib.util.find_spec("anndata") is None:

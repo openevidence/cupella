@@ -362,3 +362,253 @@ def test_foundry_form_keys_and_max_mods_library_free_dia(tmp_path: Path, monkeyp
     assert sure_sizes and max(sure_sizes) >= 85, f"Multi-shard DirectEvidence dropped unmodified peptides: sure_sizes={sure_sizes}"
     called_m = set(res_multi.psms.loc[res_multi.psms["is_target"].astype(bool) & (res_multi.psms["precursor_q"] <= 0.01), "sequence"])
     assert len(called_m & set(unmod_peps)) >= 50 and len(called_m & set(tri_peps)) >= 25
+
+def _build_synthetic_dia_mzml(
+    mzml_path: pathlib.Path,
+    entries: list[tuple[float, int, float, list[tuple[float, float]], bool]],
+    n_cycles: int = 80,
+) -> pathlib.Path:
+    """Write a synthetic zlib-compressed 64-bit DIA mzML; entry[4] toggles MS1 envelope presence."""
+    import base64
+    import zlib
+
+    wins = [(400.0 + 40.0 * k, 440.0 + 40.0 * k) for k in range(15)]
+    scans, scan_num = [], 1
+    for cyc in range(n_cycles):
+        rt = 0.5 + cyc * 0.15
+        ms1_mz, ms1_in = [350.0], [10.0]
+        for pmz, z, ert, _, has_ms1 in entries:
+            if not has_ms1:
+                continue
+            w = float(np.exp(-0.5 * ((rt - ert) / 0.18) ** 2))
+            if w > 0.08:
+                ms1_mz.extend([pmz, pmz + 1.003355 / z, pmz + 2.00671 / z])
+                ms1_in.extend([1e5 * w, 6e4 * w, 2e4 * w])
+        ord1 = np.argsort(ms1_mz)
+        scans.append((scan_num, 1, rt, 0.0, 0.0, 0.0, np.asarray(ms1_mz)[ord1], np.asarray(ms1_in)[ord1]))
+        scan_num += 1
+        for lo, hi in wins:
+            m2, i2 = [210.0], [5.0]
+            for pmz, z, ert, frags, _ in entries:
+                if lo <= pmz < hi:
+                    w = float(np.exp(-0.5 * ((rt - ert) / 0.18) ** 2))
+                    if w > 0.08:
+                        for fmz, fint in frags:
+                            if 200.0 <= fmz <= 1800.0:
+                                m2.append(fmz)
+                                i2.append(fint * w)
+            ord2 = np.argsort(m2)
+            scans.append((scan_num, 2, rt, 0.5 * (lo + hi), lo, hi, np.asarray(m2)[ord2], np.asarray(i2)[ord2]))
+            scan_num += 1
+
+    def _enc(arr: np.ndarray) -> str:
+        return base64.b64encode(zlib.compress(np.asarray(arr, dtype="<f8").tobytes())).decode("ascii")
+
+    xml_parts = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<mzML xmlns="http://psi.hupo.org/ms/mzml" version="1.1.0"><run id="r1"><spectrumList count="' + str(len(scans)) + '">',
+    ]
+    for idx_s, (sn, lvl, rt, tgt, lo, hi, mza, ina) in enumerate(scans):
+        prec_xml = ""
+        if lvl == 2:
+            hw = 0.5 * (hi - lo)
+            prec_xml = (
+                f'<precursorList count="1"><precursor><isolationWindow>'
+                f'<cvParam cvRef="MS" accession="MS:1000827" name="isolation window target m/z" value="{tgt:.4f}"/>'
+                f'<cvParam cvRef="MS" accession="MS:1000828" name="isolation window lower offset" value="{hw:.4f}"/>'
+                f'<cvParam cvRef="MS" accession="MS:1000829" name="isolation window upper offset" value="{hw:.4f}"/>'
+                f'</isolationWindow></precursor></precursorList>'
+            )
+        xml_parts.append(
+            f'<spectrum index="{idx_s}" id="scan={sn}" defaultArrayLength="{len(mza)}">'
+            f'<cvParam cvRef="MS" accession="MS:1000511" name="ms level" value="{lvl}"/>'
+            f'<cvParam cvRef="MS" accession="MS:1000127" name="centroid spectrum"/>'
+            f'<scanList count="1"><scan><cvParam cvRef="MS" accession="MS:1000016" name="scan start time" value="{rt:.4f}" unitAccession="UO:0000031" unitName="minute"/></scan></scanList>'
+            f'{prec_xml}'
+            f'<binaryDataArrayList count="2">'
+            f'<binaryDataArray><cvParam cvRef="MS" accession="MS:1000523" name="64-bit float"/><cvParam cvRef="MS" accession="MS:1000574" name="zlib compression"/><cvParam cvRef="MS" accession="MS:1000514" name="m/z array"/><binary>{_enc(mza)}</binary></binaryDataArray>'
+            f'<binaryDataArray><cvParam cvRef="MS" accession="MS:1000523" name="64-bit float"/><cvParam cvRef="MS" accession="MS:1000574" name="zlib compression"/><cvParam cvRef="MS" accession="MS:1000515" name="intensity array"/><binary>{_enc(ina)}</binary></binaryDataArray>'
+            f'</binaryDataArrayList></spectrum>'
+        )
+    xml_parts.append('</spectrumList></run></mzML>')
+    mzml_path.write_text("\n".join(xml_parts), encoding="utf-8")
+    return mzml_path
+
+
+def test_foundry_v0221_sharded_every_plain_parity(tmp_path: pathlib.Path, monkeypatch) -> None:
+    """v0.22.1 regression guard: sharded (n_shards > 1) library-free DIA must keep full every_plain tryptic coverage identically to n_shards == 1."""
+    AA_MASS = {
+        "A": 71.037113805, "C": 160.030648505, "D": 115.026943065, "E": 129.042593135,
+        "F": 147.068413945, "G": 57.021463735, "H": 137.058911875, "I": 113.084064015,
+        "K": 128.094963050, "L": 113.084064015, "M": 131.040484645, "N": 114.042927470,
+        "P": 97.052763875, "Q": 128.058577540, "R": 156.101111050, "S": 87.032028435,
+        "T": 101.047678505, "V": 99.068413945, "W": 186.079312980, "Y": 163.063328575,
+    }
+    MASS_H2O = 18.010564684
+    MASS_PROTON = 1.007276466812
+
+    rng = np.random.default_rng(22101)
+    aa_plain = list("ACDEFGHILNPQVW")
+    pass1_peps = ["".join(rng.choice(aa_plain, size=10).tolist()) + ("K" if i % 2 == 0 else "R") for i in range(55)]
+    ms2_only_peps = ["".join(rng.choice(aa_plain, size=10).tolist()) + ("K" if i % 2 == 0 else "R") for i in range(35)]
+    bg_peps = ["".join(rng.choice(aa_plain, size=10).tolist()) + ("K" if i % 2 == 0 else "R") for i in range(150)]
+    fa = tmp_path / "sharded_plain.fasta"
+    fa.write_text("\n".join(f">P{i}\n{s}" for i, s in enumerate(pass1_peps + ms2_only_peps + bg_peps)) + "\n", encoding="utf-8")
+
+    entries = []
+    for idx, seq in enumerate(pass1_peps):
+        neutral = sum(AA_MASS[c] for c in seq) + MASS_H2O
+        pmz = neutral / 2.0 + MASS_PROTON
+        rt = 1.0 + 0.11 * idx
+        frags, pref = [], 0.0
+        for j in range(1, len(seq)):
+            pref += AA_MASS[seq[j - 1]]
+            frags.append((pref + MASS_PROTON, 4000.0))
+            frags.append((neutral - pref + MASS_PROTON, 6000.0))
+        entries.append((pmz, 2, rt, frags, True))
+    for idx, seq in enumerate(ms2_only_peps):
+        neutral = sum(AA_MASS[c] for c in seq) + MASS_H2O
+        pmz = neutral / 2.0 + MASS_PROTON
+        rt = 7.5 + 0.11 * idx
+        frags, pref = [], 0.0
+        for j in range(1, len(seq)):
+            pref += AA_MASS[seq[j - 1]]
+            frags.append((pref + MASS_PROTON, 4000.0))
+            frags.append((neutral - pref + MASS_PROTON, 6000.0))
+        entries.append((pmz, 2, rt, frags, False))  # NO MS1 -> never in Pass-1 wins; requires every_plain!
+
+    mzml_p = _build_synthetic_dia_mzml(tmp_path / "sharded_plain.mzML", entries, n_cycles=80)
+
+    res_single = cupella.search(str(mzml_p), fasta=str(fa), modifications=["Oxidation@M"], max_mods=2, threads=2)
+    n_plain_s = int(res_single.diagnostics["own_library"]["n_plain"])
+    called_s = set(res_single.psms.loc[res_single.psms["is_target"].astype(bool) & (res_single.psms["precursor_q"] <= 0.01), "sequence"])
+    assert n_plain_s >= 200, f"Single-shard n_plain unexpectedly low: {n_plain_s}"
+    assert len(called_s & set(ms2_only_peps)) >= 25, f"Single-shard missed MS2-only every_plain peptides: {len(called_s & set(ms2_only_peps))}"
+
+    # Force n_shards >= 3 so sharding is exercised on the exact same tryptic FASTA
+    monkeypatch.setattr(eng, "_DDA_SHARD_OCC_THRESHOLD", 10)
+    monkeypatch.setattr(eng, "_DDA_SHARD_TARGET_OCC", 1200.0)
+    res_multi = cupella.search(str(mzml_p), fasta=str(fa), modifications=["Oxidation@M"], max_mods=3, threads=2)
+    n_plain_m = int(res_multi.diagnostics["own_library"]["n_plain"])
+    called_m = set(res_multi.psms.loc[res_multi.psms["is_target"].astype(bool) & (res_multi.psms["precursor_q"] <= 0.01), "sequence"])
+    assert n_plain_m == n_plain_s, f"Sharded library-free DIA dropped every_plain coverage: n_plain_multi={n_plain_m} vs n_plain_single={n_plain_s}"
+    assert len(called_m & set(ms2_only_peps)) >= 25, f"Sharded library-free DIA lost MS2-only peptides: {len(called_m & set(ms2_only_peps))} vs {len(called_s & set(ms2_only_peps))}"
+
+
+def test_foundry_v0221_k3_proven_mod_types_and_absent_mod_zero_fp(tmp_path: pathlib.Path, monkeypatch) -> None:
+    """v0.22.1 regression guard: k=3 combinations of Pass-1-proven mod types enter Pass 2 even with 0 Pass-1 k=3 hits, while absent mod types stay 0 FP."""
+    AA_MASS = {
+        "A": 71.037113805, "C": 160.030648505, "D": 115.026943065, "E": 129.042593135,
+        "F": 147.068413945, "G": 57.021463735, "H": 137.058911875, "I": 113.084064015,
+        "K": 128.094963050, "L": 113.084064015, "M": 131.040484645, "N": 114.042927470,
+        "P": 97.052763875, "Q": 128.058577540, "R": 156.101111050, "S": 87.032028435,
+        "T": 101.047678505, "V": 99.068413945, "W": 186.079312980, "Y": 163.063328575,
+    }
+    MASS_H2O = 18.010564684
+    MASS_PROTON = 1.007276466812
+    MASS_OX = 15.99491461957
+    MASS_AC = 42.010564684
+
+    rng = np.random.default_rng(22102)
+    aa_clean = list("ACDEFGHILNPQVW")  # no M, no S/T/Y
+    # 40 parent peptides with two M residues: their unmodified form is present in Pass 1 (known),
+    # and their k=3 form (Acetyl@N-term + 2x Ox@M) has MS2-only (0 Pass-1 k=3 hits!)
+    parent_m2_peps = []
+    for i in range(40):
+        body = "".join(rng.choice(aa_clean, size=7).tolist())
+        parent_m2_peps.append("A" + body[:2] + "M" + body[2:5] + "M" + body[5:] + ("K" if i % 2 == 0 else "R"))
+    # 25 additional unmodified peptides + 45 single-Ox@M + 45 single-Acetyl@N-term (all with MS1+MS2 -> prove Ox & Acetyl in Pass 1 at q<=0.01!)
+    extra_plain = ["".join(rng.choice(aa_clean, size=10).tolist()) + ("K" if i % 2 == 0 else "R") for i in range(25)]
+    ox1_peps = ["A" + "".join(rng.choice(aa_clean, size=4).tolist()) + "M" + "".join(rng.choice(aa_clean, size=4).tolist()) + "K" for _ in range(45)]
+    ac1_peps = ["".join(rng.choice(aa_clean, size=10).tolist()) + "R" for _ in range(45)]
+    # 120 STY-rich background peptides (unenriched: ZERO phospho spectra in mzML!)
+    bg_sty = ["S" + "".join(rng.choice(list("ACDEFGHILNPQSTVY"), size=9).tolist()) + "K" for _ in range(120)]
+
+    fa = tmp_path / "k3_proven.fasta"
+    all_prots = parent_m2_peps + extra_plain + ox1_peps + ac1_peps + bg_sty
+    fa.write_text("\n".join(f">P{i}\n{s}" for i, s in enumerate(all_prots)) + "\n", encoding="utf-8")
+
+    def _make_entry(seq: str, rt: float, mod_by_pos: dict[int, float], nterm_mass: float, has_ms1: bool):
+        neutral = sum(AA_MASS[c] for c in seq) + MASS_H2O + sum(mod_by_pos.values()) + nterm_mass
+        pmz = neutral / 2.0 + MASS_PROTON
+        frags, pref = [], nterm_mass
+        for j in range(1, len(seq)):
+            pref += AA_MASS[seq[j - 1]] + mod_by_pos.get(j - 1, 0.0)
+            frags.append((pref + MASS_PROTON, 4000.0))
+            frags.append((neutral - pref + MASS_PROTON, 6000.0))
+        return (pmz, 2, rt, frags, has_ms1)
+
+    entries = []
+    t_cur = 1.0
+    for seq in parent_m2_peps + extra_plain:
+        entries.append(_make_entry(seq, t_cur, {}, 0.0, True))
+        t_cur += 0.08
+    for seq in ox1_peps:
+        m_pos = seq.index("M")
+        entries.append(_make_entry(seq, t_cur, {m_pos: MASS_OX}, 0.0, True))
+        t_cur += 0.08
+    for seq in ac1_peps:
+        entries.append(_make_entry(seq, t_cur, {}, MASS_AC, True))
+        t_cur += 0.08
+    for seq in parent_m2_peps:
+        m_idxs = [idx for idx, ch in enumerate(seq) if ch == "M"]
+        # k = 3: Acetyl@N-term + 2x Oxidation@M with MS1+MS2 so it wins Pass-1 pseudo-spectra in s.wins
+        entries.append(_make_entry(seq, t_cur, {m_idxs[0]: MASS_OX, m_idxs[1]: MASS_OX}, MASS_AC, True))
+        t_cur += 0.09
+
+    mzml_p = _build_synthetic_dia_mzml(tmp_path / "k3_proven.mzML", entries, n_cycles=130)
+
+    # Simulate Pass-1 having 0 k>=3 1% FDR hits in teachers.found (while Ox & Acetyl ARE proven at 1% FDR
+    # and k=3 candidates won Pass-1 envelopes in s.wins): v0.22.0 drops all k=3 from wins; v0.22.1 recovers them!
+    orig_lor = eng._library_of_runs
+    def _strip_pass1_k3(searches, teachers, *args, **kwargs):
+        if teachers.found is not None and len(teachers.found):
+            _, _kd = eng.df_mod_arrays(teachers.found)
+            keep = (_kd > 0).sum(axis=1) < 3
+            keep_idx = np.flatnonzero(keep).astype(np.int32)
+            teachers.found = teachers.found.iloc[keep_idx].reset_index(drop=True)
+            teachers.spectra = ext.take_spectra(teachers.spectra, keep_idx)
+        return orig_lor(searches, teachers, *args, **kwargs)
+    monkeypatch.setattr(eng, "_library_of_runs", _strip_pass1_k3)
+
+    res = cupella.search(
+        str(mzml_p), fasta=str(fa),
+        modifications=["Phospho@STY", "Oxidation@M", "Acetyl@N-term"],
+        max_mods=3, threads=2,
+    )
+    p1 = res.psms[res.psms["is_target"].astype(bool) & (res.psms["precursor_q"] <= 0.01)]
+    mod_col = "mod_sequence" if "mod_sequence" in p1.columns else "modified_sequence"
+    mod_seqs = p1[mod_col].astype(str)
+    n_k3 = int((mod_seqs.str.contains("UniMod:1", regex=False) & (mod_seqs.str.count("UniMod:35") == 2)).sum())
+    n_phos = int(mod_seqs.str.contains("UniMod:21", regex=False).sum())
+    assert n_k3 >= 15, f"Expected >= 15 recovered k=3 (Acetyl + 2x Ox) precursors in Pass 2, got {n_k3}"
+    assert n_phos == 0, f"Absent unenriched Phospho@STY leaked into Pass 2: {n_phos} FP"
+
+
+def test_foundry_v0221_max_mods_upfront_validation(tmp_path: pathlib.Path, capsys) -> None:
+    """v0.22.1 regression guard: out-of-range max_mods (<0 or >8) must raise ValueError upfront in Python API and exit non-zero in CLI."""
+    import cupella.cli as cli
+
+    for bad in (-1, -5, 9, 100, True):
+        with pytest.raises(ValueError, match="between 0 and 8"):
+            cupella.search(str(tmp_path / "missing.mzML"), fasta=str(tmp_path / "missing.fasta"), max_mods=bad)
+        with pytest.raises(ValueError, match="between 0 and 8"):
+            eng._DdaDatabase(
+                ["P1"], ["ACDEFGHIK"], ("trypsin", 0, 6, 60, 3),
+                True, False, False, True, [], [], 1, max_mods=bad,
+            )
+
+    for bad_s in ("-1", "9"):
+        rc = cli.main(["search", str(tmp_path / "missing.mzML"), "--fasta", str(tmp_path / "missing.fasta"), "--out", str(tmp_path / "out"), "--max-mods", bad_s])
+        err = capsys.readouterr().err
+        assert rc == 2, f"Expected CLI exit code 2 for --max-mods {bad_s}, got {rc}"
+        assert "between 0 and 8" in err, f"Expected clear range error in stderr, got: {err!r}"
+
+    # Valid boundary values 0 and 8 must be accepted cleanly
+    for good in (0, 8):
+        db = eng._DdaDatabase(
+            ["P1"], ["ACDEFGHIK"], ("trypsin", 0, 6, 60, 3),
+            True, False, False, True, [], [], 1, max_mods=good,
+        )
+        assert db._args[9] == good
+

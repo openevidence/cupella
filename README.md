@@ -86,7 +86,7 @@ The head-to-head table below was measured on CUPELLA 0.16.0 against open-source 
 @software{tarashansky2026cupella,
   author = {Tarashansky, Alexander and {OpenEvidence}},
   title = {CUPELLA: Open-Source, Zero-Tuning, Entrapment-Audited DIA/DDA Mass-Spectrometry Proteomics},
-  version = {0.22.0},
+  version = {0.22.1},
   year = {2026},
   url = {https://github.com/openevidence/cupella},
   note = {Corresponding author: OpenEvidence}

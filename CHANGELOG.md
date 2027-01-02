@@ -2,6 +2,13 @@
 
 All notable changes to CUPELLA are documented in this file.
 
+## [0.22.1] - 2027-01-01
+
+### Fixed
+- **Sharded library-free DIA `every_plain` parity (`src/cupella/engine.py`):** Removed the `database.n_shards == 1` cliff from `every_plain` in `_library_of_runs` so multi-shard library-free DIA (`--max-mods >= 3` or large proteomes) retains identical unmodified zero-missed-cleavage tryptic library coverage (`n_plain`) as single-shard mode, without skipping shards or colliding unseen pair IDs in `DirectEvidence` / `form_keys` (`+18,776` / `+66.2%` precursors on real `PXD028735` `AIF_Yeast_01` `--max-mods 3`, `28,360 -> 47,136` at `0.098%` entrapment FDP and `7.27 GiB` peak RSS; `+18,426` / `+64.8%` at `--max-mods 4`, `28,436 -> 46,862` at `0.096%` entrapment FDP and `7.61 GiB` peak RSS).
+- **Multi-PTM `k >= 3` library-free DIA Pass-2 recovery (`src/cupella/engine.py`):** Filter Pass-1 pseudo-spectrum winners (`wins`) by Pass-1-proven constituent modification types (`_allowed_by_proven`, merging pAla `3 -> 2` for Phospho) while keeping unconditional `always` expansion gated by exact Pass-1 multisets (`shown`) and Pass-2 FDR strictly stratified by exact `peptidoform_strata` multisets—allowing data-supported `k >= 3` combinations of Pass-1-proven modifications into Pass 2 without combinatorial library bloat or absent-modification false positives (`0` FP on unenriched yeast phospho and all 5 canonical null classes).
+- **Upfront `--max-mods` validation (`src/cupella/engine.py`, `src/cupella/cli.py`):** Reject out-of-range `max_mods < 0` or `max_mods > 8` (and booleans) upfront with `ValueError("max_mods must be between 0 and 8, ...")` in Python and exit code `2` in CLI instead of silently clamping to `[0, 8]`.
+
 ## [0.22.0] - 2026-12-31
 
 ### Added
